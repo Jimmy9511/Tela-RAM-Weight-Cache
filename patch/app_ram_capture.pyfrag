@@ -1,0 +1,6 @@
+# [ram-weights patch] capture the unmodified run_cmd before warm_engine wraps it
+try:
+    from studio import ram_weights as _ram_weights
+    _ram_weights.capture_native(sys.modules[__name__])
+except Exception as _ram_weights_capture_error:
+    print(f"[ram-weights] capture skipped: {_ram_weights_capture_error}")

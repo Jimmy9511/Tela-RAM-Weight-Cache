@@ -1,0 +1,4 @@
+    <button class="gpu-chip" id="rwChip" title="RAM 权重缓存（官方原生 tela CLI）" style="display:none">
+      <span class="dot" id="rwDot" style="background:#CBD5E1"></span>
+      <span id="rwChipTxt">RAM 权重</span>
+    </button>

@@ -1,0 +1,15 @@
+Non-GPU verification, run from a clean Tela-H3-Studio v0.4.15 tree after
+`installer\install.py --with-tests` (the install.ps1 wrapper invokes it):
+
+  scripts\ram-weights-selftest.py              26 PASS / 0 FAIL
+  scripts\ram-weights-helper-selftest.py       2 PASS / 0 FAIL
+  scripts\ram-weights-native-hook-selftest.py  5 PASS / 0 FAIL
+
+Installer pure-function tests:
+
+  tests\test_installer.py                      3 tests passed
+
+The native-hook test compiles a fake tela.exe that records argv, writes a
+small model stub, and drives the real Studio TaskManager wrapper. The first
+run uses disk names and records a peak; the second run uses RAM staging paths.
+No GPU is used by these tests.

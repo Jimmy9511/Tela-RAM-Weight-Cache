@@ -1,0 +1,216 @@
+<!-- ============================================================================
+     NATIVE RAM WEIGHT CACHE PANEL (patch: studio/ram_weights.py)
+     Official tela render CLI only; no serve daemon and no patched tela runtime.
+     ============================================================================ -->
+<style>
+  .rw-panel {
+    position: fixed; z-index: 92; top: 62px; right: 24px; width: 390px;
+    max-width: calc(100vw - 24px); max-height: calc(100vh - 84px); overflow: auto;
+    background: #fff; border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 24px 60px rgba(15, 23, 42, .16); padding: 14px 16px 12px;
+  }
+  .rw-hidden { display: none !important; }
+  .rw-h { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .rw-h strong { font-size: 13.5px; }
+  .rw-badge { margin-left: auto; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: var(--soft); color: var(--ink-2); }
+  .rw-badge.ok { background: var(--green-s); color: var(--green); }
+  .rw-badge.warn { background: var(--amber-s); color: var(--amber); }
+  .rw-badge.off { background: #F1F3F7; color: var(--ink-3); }
+  .rw-x { border: none; background: transparent; color: var(--ink-3); font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px; }
+  .rw-x:hover { color: var(--ink); }
+  .rw-row { display: flex; align-items: baseline; gap: 10px; padding: 3px 0; font-size: 12px; }
+  .rw-row > span { color: var(--ink-3); flex: 0 0 92px; }
+  .rw-row > b { font-weight: 600; color: var(--ink); word-break: break-word; min-width: 0; }
+  .rw-note { margin: 9px 0 10px; padding: 8px 10px; background: var(--soft); border: 1px solid var(--line); border-radius: 9px; font-size: 11.5px; color: var(--ink-2); line-height: 1.55; white-space: pre-wrap; }
+  .rw-field { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 12px; }
+  .rw-field label { color: var(--ink-3); flex: 0 0 80px; }
+  .rw-field select, .rw-field input { flex: 1; min-width: 0; padding: 5px 7px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--ink); font-size: 12px; }
+  .rw-actions { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+  .rw-actions .btn { flex: 1; min-width: 92px; }
+  .rw-files { margin: 3px 0 0; padding-left: 18px; font-size: 11.5px; color: var(--ink-2); line-height: 1.5; }
+</style>
+<div id="rwPanel" class="rw-panel rw-hidden">
+  <div class="rw-h">
+    <strong>RAM 权重缓存</strong>
+    <span class="rw-badge off" id="rwBadge">检测中…</span>
+    <button class="rw-x" id="rwCloseBtn" title="关闭">×</button>
+  </div>
+  <div id="rwRows"></div>
+  <div id="rwFiles"></div>
+  <div class="rw-note" id="rwNote"></div>
+  <div class="rw-field">
+    <label>装载策略</label>
+    <select id="rwPlanSel">
+      <option value="auto">自动（余量允许时 DiT+TE）</option>
+      <option value="both">DiT + TE</option>
+      <option value="te">仅文本编码器</option>
+      <option value="dit">仅 DiT</option>
+    </select>
+  </div>
+  <div class="rw-field">
+    <label>内存盘目录</label>
+    <input id="rwRootInput" placeholder="留空 = 使用管理员助手自动挂载">
+  </div>
+  <div class="rw-field">
+    <label>保留内存</label>
+    <input id="rwReserveInput" type="number" min="0" step="0.5" placeholder="0 = 自动（12.5%，至少 4 GiB）">
+  </div>
+  <div class="rw-actions">
+    <button class="btn btn-sm btn-blue" id="rwEnableBtn">启用</button>
+    <button class="btn btn-sm" id="rwSaveBtn">保存选项</button>
+    <button class="btn btn-sm" id="rwUnloadBtn">卸载工作集</button>
+    <button class="btn btn-sm" id="rwRefreshBtn">刷新</button>
+  </div>
+  <div class="rw-note">只改写官方 <b>tela render</b> 启动命令中的 --checkpoint / --text-encoder 为内存盘绝对路径；LoRA、VAE、缓存和输出仍走原路径。首次未测量的配置会先走磁盘并记录原生进程内存峰值；不健康或失败自动回退磁盘。启用此模式会停用常驻 serve 并停止其进程。</div>
+</div>
+<script>
+(function () {
+  'use strict';
+  var API = '/api/ram-weights';
+  var st = null, timer = null, available = true;
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+  function gb(bytes) {
+    if (bytes == null) return '-';
+    var n = Number(bytes);
+    if (!isFinite(n)) return '-';
+    return (n / 1073741824).toFixed(n >= 1073741824 ? 1 : 2) + ' GiB';
+  }
+  function pct(a, b) {
+    if (!b) return '-';
+    return (100 * Number(a) / Number(b)).toFixed(1) + '%';
+  }
+  function call(path, method, body) {
+    var opt = { method: method || 'GET', cache: 'no-store' };
+    if (body !== undefined) {
+      opt.headers = { 'Content-Type': 'application/json' };
+      opt.body = JSON.stringify(body);
+    }
+    return fetch(API + path, opt).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    });
+  }
+  function row(k, v) {
+    return '<div class="rw-row"><span>' + esc(k) + '</span><b>' + v + '</b></div>';
+  }
+  function badge(text, cls) {
+    var el = $('rwBadge');
+    el.textContent = text;
+    el.className = 'rw-badge ' + (cls || 'off');
+  }
+  function paintChip() {
+    var chip = $('rwChip');
+    if (!chip) return;
+    if (!available || !st) { chip.style.display = 'none'; return; }
+    chip.style.display = '';
+    var dot = $('rwDot'), txt = $('rwChipTxt');
+    if (!st.enabled) {
+      dot.style.background = '#CBD5E1'; txt.textContent = 'RAM 权重 关闭';
+    } else if (!st.provider || !st.provider.available) {
+      dot.style.background = '#D97706'; txt.textContent = 'RAM 权重 不可用';
+    } else if (st.working_set && st.working_set.valid) {
+      dot.style.background = '#059669'; txt.textContent = 'RAM 权重 已装载';
+    } else {
+      dot.style.background = '#D97706'; txt.textContent = 'RAM 权重 待校准';
+    }
+  }
+  function paintRows() {
+    if (!st) return;
+    var s = st, p = s.provider || {}, ws = s.working_set || {}, h = s.host || {}, ld = s.last_decision || {};
+    var files = ws.files || [];
+    var rows = [];
+    rows.push(row('模式', s.enabled ? '<span style="color:var(--green)">已启用</span>' : '关闭'));
+    rows.push(row('权重来源', (p.kind === 'managed' ? '管理员助手 + OSFMount' : (p.kind === 'existing' ? '已挂载目录' : esc(p.kind || '-'))) +
+      (p.available ? '' : '<br><span style="color:var(--amber)">' + esc(p.error || '不可用') + '</span>')));
+    rows.push(row('宿主内存', gb(h.available) + ' 可用 / ' + gb(h.total) + ' · 保留 ' + gb(s.reserve_gb * 1073741824)));
+    rows.push(row('实测基线', esc(s.history_entries) + ' 组（按运行时+模型+参数+尺寸记录）'));
+    if (s.measurements && s.measurements.length) {
+      var m0 = s.measurements[0];
+      rows.push(row('最近实测', '私有 ' + gb(m0.private_ws_peak) + ' · commit ' + gb(m0.commit_peak) +
+        ' · 共享 ' + gb(m0.shared_ws_peak) + ' · ' + esc(m0.samples) + ' 采样'));
+    }
+    rows.push(row('RAM 工作集', ws.present ? (esc(ws.plan_mode || '-') + ' · 卷 ' + gb(ws.volume_bytes) + (ws.valid ? '' : ' · 文件校验失败')) : '未装载'));
+    if (ws.present && ws.root) rows.push(row('挂载位置', '<span style="word-break:break-all">' + esc(ws.root) + '</span>'));
+    if (ws.present) rows.push(row('文件', files.map(function (f) {
+      return esc(f.role) + ': ' + esc(f.name) + ' (' + gb(f.size) + ')';
+    }).join('<br>')));
+    if (ld && ld.at) {
+      var why = ld.mode === 'disk' ? esc(ld.why || '') : '';
+      rows.push(row('上次决策', (ld.mode === 'disk' ? '磁盘' : ('RAM ' + esc(ld.mode))) + (why ? '<br>' + why : '')));
+    }
+    $('rwRows').innerHTML = rows.join('');
+    $('rwFiles').innerHTML = (ws.present && files.every(function (f) { return f.valid; }))
+      ? '' : (ws.present ? '<div class="rw-files">工作集文件缺失或时间戳已变，下次任务会重新装载。</div>' : '');
+    var notes = [];
+    if (!s.enabled) notes.push('当前未启用；官方原生 CLI 以原磁盘路径运行，不需要任何重编的 tela runtime。');
+    if (s.enabled && s.history_entries === 0) notes.push('还没有原生内存基线：先跑一次原生 render（磁盘），这一步只测量，之后才会自动尝试装载。');
+    if (s.busy) notes.push('当前有任务在运行；切换模式/卸载需等任务结束。');
+    if (s.last_error) notes.push('最近错误：' + esc(s.last_error));
+    if (ld && ld.mode === 'disk' && ld.why) notes.push('最近回退磁盘：' + esc(ld.why));
+    if (document.activeElement !== $('rwPlanSel')) optionsFill('rwPlanSel', s.plan);
+    if (document.activeElement !== $('rwRootInput')) $('rwRootInput').value = s.mount_root || '';
+    if (document.activeElement !== $('rwReserveInput')) $('rwReserveInput').value = (s.reserve_source === 'custom') ? (Number(s.reserve_gb) || 0) : '';
+    $('rwNote').textContent = notes.join('\n') || '策略：只有装得下理论卷大小 + 实测峰值 + 保留量，才会把权重放到内存盘。';
+    badge(s.enabled ? (ws.valid ? '已装载' : '已启用') : '关闭', s.enabled ? (ws.valid ? 'ok' : 'warn') : 'off');
+    $('rwEnableBtn').textContent = s.enabled ? '关闭' : '启用';
+    $('rwEnableBtn').disabled = !!s.busy;
+    $('rwUnloadBtn').disabled = !!s.busy || !ws.present;
+    paintChip();
+  }
+  function optionsFill(id, val) {
+    var el = $(id);
+    if (!el) return;
+    for (var i = 0; i < el.options.length; i++) {
+      if (el.options[i].value === val) { el.value = val; return; }
+    }
+    el.value = 'auto';
+  }
+  function refresh() {
+    return call('/status').then(function (data) {
+      if (!data || !data.ok) throw new Error((data && data.error) || 'status failed');
+      st = data; available = true; paintChip();
+      if (!$('rwPanel').classList.contains('rw-hidden')) paintRows();
+    }).catch(function () {
+      available = false; paintChip();
+    });
+  }
+  function action(path, body) {
+    return call(path, 'POST', body || {}).then(function (data) {
+      if (!data || !data.ok) throw new Error((data && data.error) || '操作失败');
+      st = data; paintRows();
+      return data;
+    }).catch(function (err) { alert(err.message || String(err)); });
+  }
+  function init() {
+    if (!$('rwChip')) return;
+    $('rwChip').addEventListener('click', function () {
+      $('rwPanel').classList.toggle('rw-hidden');
+      refresh();
+    });
+    $('rwCloseBtn').addEventListener('click', function () { $('rwPanel').classList.add('rw-hidden'); });
+    $('rwRefreshBtn').addEventListener('click', refresh);
+    $('rwEnableBtn').addEventListener('click', function () {
+      action('/set', { enabled: !(st && st.enabled) }).then(function () { if (st && st.enabled) refresh(); });
+    });
+    $('rwUnloadBtn').addEventListener('click', function () { action('/unload', {}); });
+    $('rwSaveBtn').addEventListener('click', function () {
+      var plan = $('rwPlanSel').value;
+      var root = $('rwRootInput').value.trim();
+      var reserveRaw = $('rwReserveInput').value.trim();
+      var reserve = reserveRaw === '' ? 0 : Number(reserveRaw);
+      if (!isFinite(reserve) || reserve < 0) { alert('保留内存必须是 >= 0 的数字'); return; }
+      action('/plan', { plan: plan, mount_root: root, reserve_gb: reserve });
+    });
+    refresh();
+    timer = setInterval(refresh, 4000);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+</script>

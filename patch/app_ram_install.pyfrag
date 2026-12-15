@@ -1,0 +1,6 @@
+# [ram-weights patch] native tela CLI RAM weight cache has priority when enabled.
+try:
+    from studio import ram_weights as _ram_weights
+    _ram_weights.install(sys.modules[__name__])
+except Exception as _ram_weights_error:
+    print(f"[ram-weights] install skipped: {_ram_weights_error}")

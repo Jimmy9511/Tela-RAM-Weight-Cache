@@ -1,0 +1,30 @@
+Raw Studio RAM log excerpt (Chinese, unchanged except that only relevant lines
+are shown):
+
+[2026-12-15 17:42:38] 本次 DiT/TE 使用 RAM 盘：both，卷 25.2 GiB，实测主机峰值 5.1 GiB，保留 8.0 GiB；checkpoint=minimax-h3-fl2va-int4.safetensors, text_encoder=qwen3vl_32b_minimax_h3_int4.safetensors
+[2026-12-15 17:43:07] 已记录原生内存基线：私有工作集峰值 5.09 GiB，提交峰值 17.91 GiB（ram，446 次采样）
+
+Earlier calibration/reuse lines for the same command configuration:
+
+[2026-12-15 16:33:24] 已记录原生内存基线：私有工作集峰值 5.02 GiB，提交峰值 17.90 GiB（ram，452 次采样）
+[2026-12-15 16:48:57] 已记录原生内存基线：私有工作集峰值 11.98 GiB，提交峰值 29.75 GiB（disk，2235 次采样）
+[2026-12-15 16:55:48] 已记录原生内存基线：私有工作集峰值 11.88 GiB，提交峰值 29.66 GiB（disk，949 次采样）
+
+OSFMount helper log excerpt (mount and release of the test working set):
+
+[2026-12-15 17:41:49] mount -a -t vm -s 25780M -m V: -o format:ntfs:TelaRamWeights -> rc=0: Creating device...
+Created device 0: V: -> VM image
+Formatting drive with volume label TelaRamWeig
+Notifying applications...
+Done.
+[2026-12-15 17:41:49] icacls grant -> processed file: V:\ Successfully processed 1 files; Failed processing 0 files
+[2026-12-15 17:41:49] icacls integrity -> processed file: V:\ Successfully processed 1 files; Failed processing 0 files
+[2026-12-15 17:44:32] unmount V: -> rc=2: V: Access is denied.
+Notifying applications...
+Flushing file buffers...
+Locking volume...
+[2026-12-15 17:44:37] force unmount V: -> rc=0: ...
+Failed, forcing dismount...
+Removing device...
+Removing mountpoint...
+Done.
