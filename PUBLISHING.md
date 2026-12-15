@@ -15,11 +15,11 @@ this package.
 - Release asset: `Tela-RAM-Weight-Cache-v0.1.0.zip`
 
 `README.md` is the Chinese repository landing page (GitHub's default).
-`README_CN.md` mirrors it, and `README_EN.md` is the English version with a
-link back to the Chinese page. `RELEASE_NOTES.md` is Chinese-first with an
-English section, written to be pasted as a self-contained GitHub Release body
-(no relative file links). The release zip contains the complete package,
-including `evidence/studio-ram-panel.png`.
+`README_EN.md` is the English version with a link back to the Chinese page.
+`RELEASE_NOTES.md` is Chinese-first with an English section, written to be
+pasted as a self-contained GitHub Release body (no relative file links). The
+release zip contains the complete package, including
+`evidence/studio-ram-panel.png`.
 
 ## Commands (if you want to make a local git repo)
 

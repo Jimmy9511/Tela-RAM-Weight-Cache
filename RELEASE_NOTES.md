@@ -2,22 +2,22 @@
 
 [中文](#中文) · [English](#english)
 
-**完整文档、安装步骤与证据见仓库中的 `README_CN.md` / `README_EN.md` 与 `COMPLIANCE.md`。**
+**完整文档、安装步骤与证据见仓库中的 `README.md` / `README_EN.md` 与 `COMPLIANCE.md`。**
 
 ## 中文
 
-### 一句话简介
+### 简介
 
 一款面向 **Tela-H3-Studio** 与官方 **`tela render`** CLI 的 Windows 插件：在
 64 GB 内存、RTX 4080 16 GB 这一级别的机器上，把选定的 DiT / 文本编码器文件放入
-OSFMount 内存盘，减少同一底模连续生成时重复读取权重文件带来的磁盘 I/O。
+OSFMount 内存盘，**减少同一底模连续生成时重复读取权重文件带来的磁盘 I/O**。
 
 ### 开发理由
 
 Studio 几乎每个任务都会新建 `tela render` 进程，新进程每次都要从磁盘重新加载模型。
-本插件保留官方 CLI 和 HUD，只把两个显式模型参数改为内存盘路径。它不是常驻引擎
-（warm serve）的替代品：本次测试中，旧常驻引擎在热态下仍更快（24.2 秒对
-28.2 秒），但内存盘路径不需要自行编译预览运行时。
+本插件保留官方 CLI 和 HUD，只把两个显式模型参数改为内存盘路径。tela 原生提供
+warm serve 等常驻能力；本插件不替代这些原生能力，而是面向新 `tela render` 进程
+减少重复读取权重 I/O。
 
 ### 本版包含
 
@@ -35,22 +35,15 @@ cu134）、OSFMount 3.3.1000、RTX 4080 16 GB、64 GB 主机内存。
 需要用户自行安装 OSFMount；安装助手需要管理员权限。仅支持 Windows x64；当前
 针对 Studio v0.4.15 的安装插入点。它是 Studio 插件，不是独立的 `tela` 包装 CLI。
 
-### OSFMount 合规说明
-
-本发布**不包含 OSFMount**。OSFMount 是 PassMark 的免费软件，但本机安装的
-OSFMount 3.3.1000 附带的 `Readme.txt` 同时包含 PassMark 的“All Rights Reserved”
-和面向 ImDisk 衍生部分的 MIT 声明；用户指南中另有 PassMark EULA。未发现允许
-重新分发完整 OSFMount 包的明确授权，因此助手只调用用户本机已安装的副本。若要
-捆绑 OSFMount，请先取得 PassMark 的书面许可。这是合规讨论，不是法律意见。详见
-仓库中的 `COMPLIANCE.md`。
-
 ### 安装摘要
+
+下文命令中的 `<your path>` 指的是你的 Tela-H3-Studio 安装目录，如：`F:\Tela`。
 
 ```powershell
 # 1. 自行从 PassMark 官方页面安装 OSFMount。
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "F:\Tela"
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "<your path>"
 # 2. 以管理员身份打开 PowerShell：
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\install-ram-weights-helper.ps1"
+powershell -ExecutionPolicy Bypass -File "<your path>\scripts\install-ram-weights-helper.ps1"
 # 3. 重启 Studio，打开顶部工具栏的 RAM 胶囊按钮。
 ```
 
@@ -101,6 +94,8 @@ NVIDIA RTX 4080 16 GB（驱动 621.47）、Python 3.10.7、Windows PowerShell 5.
 
 ### 验证摘要
 
+**双 INT4 是本次唯一能完整放入 64 GB 内存盘的组合；更大的 INT8 配置未通过内存安全线。**
+
 成功路径：INT4 fl2va DiT + INT4/w4a8 文本编码器 + turbo 8 步 LoRA，时长 2.5 秒、
 约 0.5 MP（928×544，56 帧）。磁盘校准 56.2 秒；首次使用内存盘 84.3 秒（含一次
 25 GiB 复制）；内存盘复用 28.2 秒。私有工作集峰值约 5.1 GiB，提交内存约
@@ -118,7 +113,7 @@ INT8 DiT + INT4 文本编码器约需 53.8 GiB，`--preload-codecs on` + 仅 DiT
 
 - 预览版，只在上述机器和版本上测试；
 - 主机内存门槛高于 tela 原本基于文件映射的流式加载路径；
-- 双 INT4 热态测试中，旧常驻引擎仍更快；本发布既不包含也不退役它；
+- 本插件不替代 tela 原生 warm serve；它优化的是新 `tela render` 进程的重复磁盘 I/O；
 - 尚未做物理磁盘字节计数器 A/B 对照、固定随机种子的逐帧一致性测试、强制页面文件
   压力测试；
 - 只改写显式 `--checkpoint` / `--text-encoder`；`--preset` 和间接引用仍在磁盘；
@@ -127,10 +122,21 @@ INT8 DiT + INT4 文本编码器约需 53.8 GiB，`--preload-codecs on` + 仅 DiT
   区域仍在；
 - OSFMount 是需要管理员安装的外部依赖，本发布不重分发它。
 
-### 代码来源与仓库关联
+### 代码来源
 
 由 **DeepSeek Harness**（`deepseek-flash`）AI 编码代理在人类维护者的指导下实现，
 并在上述机器上测试。人类维护者对仓库、支持和许可负责。
+
+### 合规说明：不随包分发 OSFMount
+
+本发布**不包含 OSFMount**。OSFMount 是 PassMark 的免费软件，但本机安装的
+OSFMount 3.3.1000 附带的 `Readme.txt` 同时包含 PassMark 的“All Rights Reserved”
+和面向 ImDisk 衍生部分的 MIT 声明；用户指南中另有 PassMark EULA。未发现允许
+重新分发完整 OSFMount 包的明确授权，因此助手只调用用户本机已安装的副本。若要
+捆绑 OSFMount，请先取得 PassMark 的书面许可。这是合规讨论，不是法律意见。详见
+仓库中的 `COMPLIANCE.md`。
+
+### 与其他仓库的关系
 
 关联：[Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio)、
 [sfumato-ai/tela](https://github.com/sfumato-ai/tela)、
@@ -145,24 +151,23 @@ BSL 1.1；本发布不包含 tela 二进制、OSFMount 二进制、模型权重�
 
 ## English
 
-**Full documentation, installation steps and evidence: see `README_CN.md` /
+**Full documentation, installation steps and evidence: see `README.md` /
 `README_EN.md` and `COMPLIANCE.md` in the repository.**
 
-### One-line summary
+### Introduction
 
 A Windows add-on for **Tela-H3-Studio** and the official **`tela render`** CLI
 that caches selected DiT / text-encoder files in an OSFMount RAM volume on a
-64 GB / RTX 4080 16 GB class workstation, reducing repeated weight-read I/O for
-same-model generations.
+64 GB / RTX 4080 16 GB class workstation, **reducing repeated weight-read I/O
+for same-model generations**.
 
 ### Why
 
 Studio launches a new `tela render` process for almost every task. The fresh
 process loads the model from disk each time. This add-on keeps the official
-CLI and HUD and stages the two explicit model arguments on a RAM disk. It is
-not a replacement for a warm resident server: the tested old warm serve was
-still faster in the hot case (24.2 s vs 28.2 s), but the RAM route needs no
-locally compiled preview runtime.
+CLI and HUD and stages the two explicit model arguments on a RAM disk. tela's
+native warm serve can keep weights warm across tasks; this add-on does not
+replace that path and focuses on fresh `tela render` processes.
 
 ### What is in this release
 
@@ -182,23 +187,15 @@ Requires a user-installed OSFMount and administrator rights for the helper.
 The add-on is Windows x64 only and currently targets Studio v0.4.15 anchors.
 It is a Studio add-on, not a standalone `tela` wrapper.
 
-### OSFMount compliance
-
-OSFMount is **not** included in this release. PassMark's product is freeware;
-the installed Readme carries PassMark "All Rights Reserved" plus an MIT notice
-for ImDisk-derived portions, and the User Guide contains the PassMark EULA.
-No explicit permission to redistribute the complete OSFMount package was
-found, so the helper only calls a locally installed copy. If you want to bundle
-OSFMount, obtain written permission from PassMark first. This is a compliance
-discussion, not legal advice. Details: see `COMPLIANCE.md` in the repository.
-
 ### Install in short
+
+In the commands below, `<your path>` means your Tela-H3-Studio installation directory, e.g. `F:\Tela`.
 
 ```powershell
 # 1. Install OSFMount yourself from the official PassMark page.
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "F:\Tela"
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "<your path>"
 # 2. In an elevated PowerShell:
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\install-ram-weights-helper.ps1"
+powershell -ExecutionPolicy Bypass -File "<your path>\scripts\install-ram-weights-helper.ps1"
 # 3. Restart Studio; open the RAM chip in the top bar.
 ```
 
@@ -257,6 +254,9 @@ generated media are included.
 
 ### Validation summary
 
+**The dual-INT4 payload is the only combination that fit fully on 64 GB; larger
+INT8 combinations did not pass the memory safety line.**
+
 Positive path: INT4 fl2va + INT4/w4a8 TE + turbo 8-step LoRA, 2.5 s / 0.5 MP,
 928×544. Disk calibration 56.2 s; first RAM use 84.3 s including a one-time
 25 GiB copy; RAM reuse 28.2 s. Private WS peak ~5.1 GiB, commit ~17.9 GiB.
@@ -276,8 +276,8 @@ Non-GPU tests on a clean Studio v0.4.15 install: 26/26, 2/2, 5/5 and installer
 
 - This is a preview; tested only on the machine/versions above.
 - Higher host-RAM requirement than tela's file-backed streaming path.
-- The old warm serve was faster in the tested hot dual-INT4 case; the released
-  add-on does not include or retire it.
+- This add-on does not replace tela's native warm serve; it targets repeated
+  disk I/O in fresh `tela render` processes.
 - No physical-disk byte-counter A/B, no fixed-seed frame-level equality test,
   and no forced pagefile-pressure test yet.
 - Only explicit `--checkpoint` / `--text-encoder` arguments are rewritten;
@@ -288,11 +288,23 @@ Non-GPU tests on a clean Studio v0.4.15 install: 26/26, 2/2, 5/5 and installer
 - OSFMount is an external admin-installed dependency; this release does not
   redistribute it.
 
-### Code provenance and repositories
+### Code provenance
 
 Implemented with **DeepSeek Harness** (`deepseek-flash`), an AI coding agent,
 under the human maintainer's direction and tested on the machine above. The
 human maintainer is responsible for the repository, support and licensing.
+
+### Compliance first: do not bundle OSFMount
+
+OSFMount is **not** included in this release. PassMark's product is freeware;
+the installed Readme carries PassMark "All Rights Reserved" plus an MIT notice
+for ImDisk-derived portions, and the User Guide contains the PassMark EULA.
+No explicit permission to redistribute the complete OSFMount package was
+found, so the helper only calls a locally installed copy. If you want to bundle
+OSFMount, obtain written permission from PassMark first. This is a compliance
+discussion, not legal advice. Details: see `COMPLIANCE.md` in the repository.
+
+### Relationship to other repositories
 
 Related: [Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio),
 [sfumato-ai/tela](https://github.com/sfumato-ai/tela), and

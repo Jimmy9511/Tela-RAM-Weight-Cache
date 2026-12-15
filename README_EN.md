@@ -2,7 +2,7 @@
 
 **An independent Windows add-on for [Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio) and the official [`tela render`](https://github.com/sfumato-ai/tela) CLI. It keeps selected checkpoint / text-encoder files in an OSFMount RAM volume and passes their paths to the fresh official `tela render` process that Studio starts.**
 
-[中文](README_CN.md) · **English** · [Release notes](RELEASE_NOTES.md) · [Compliance](COMPLIANCE.md)
+[中文](README.md) · **English** · [Release notes](RELEASE_NOTES.md) · [Compliance](COMPLIANCE.md)
 
 Repository: [Jimmy9511/Tela-RAM-Weight-Cache](https://github.com/Jimmy9511/Tela-RAM-Weight-Cache)
 
@@ -11,7 +11,7 @@ Repository: [Jimmy9511/Tela-RAM-Weight-Cache](https://github.com/Jimmy9511/Tela-
 ![License](https://img.shields.io/badge/license-Source--Available%20Community%20v1.0-lightgrey)
 ![OSFMount](https://img.shields.io/badge/OSFMount-not%20bundled-red)
 
-> **One line:** On Windows, Tela RAM Weight Cache keeps selected tela DiT / text-encoder files in an OSFMount RAM volume and lets the official `tela render` CLI read them from RAM instead of the model disk on repeated same-model tasks.
+> **Summary:** On Windows, Tela RAM Weight Cache keeps selected tela DiT / text-encoder files in an OSFMount RAM volume and lets the official `tela render` CLI read them from RAM instead of the model disk **on repeated same-model tasks**.
 
 **Version:** 0.1.0 preview · 2026-12-15  
 **Tested with:** Tela-H3-Studio v0.4.15, tela v0.5.21 (official cu134), OSFMount 3.3.1000, Windows 10 22H2, 64 GB host RAM, RTX 4080 16 GB.  
@@ -24,37 +24,15 @@ Repository: [Jimmy9511/Tela-RAM-Weight-Cache](https://github.com/Jimmy9511/Tela-
 
 ## English
 
-### One-line summary
+### Introduction
 
-Tela RAM Weight Cache is a Windows RAM-disk weight cache for **Tela-H3-Studio** and the **official `tela render` CLI**. The Studio runs a fresh tela process for almost every task; this add-on remembers a measured memory baseline for each model/command configuration, places the selected checkpoint and/or text-encoder files on a local OSFMount RAM volume, and rewrites only those two explicit CLI arguments to the RAM paths. The official CLI still does all rendering and HUD work; no custom tela preview runtime is needed.
+Tela RAM Weight Cache is a Windows RAM-disk weight cache for **Tela-H3-Studio** and the **official `tela render` CLI**. The Studio runs a fresh tela process for almost every task; this add-on remembers a measured memory baseline for each model/command configuration, places the selected checkpoint and/or text-encoder files on a local OSFMount RAM volume, and rewrites **only those two explicit CLI arguments** to the RAM paths. The **official CLI** still does all rendering and HUD work.
 
 ### Why this exists
 
-Tela-H3-Studio launches a new `tela render` process for each task. A fresh process must map/read the model files again. On a 64 GB machine with a fast NVMe this is still visible: the INT4 fl2va test loaded 50 DiT blocks in about 23.7 s from disk, while the same load took about 1.8 s after the file was in the RAM working set. A resident serve can keep weights warm across tasks, but it requires a different lifecycle and, in this project's history, a locally compiled preview runtime for the rich HUD. This add-on takes the simpler route: keep the official CLI and official HUD, and remove the repeated weight-read I/O by staging the files in a RAM disk. It does not change tela, its renderer, or the GPU math.
+Tela-H3-Studio launches a new `tela render` process for each task. A fresh process must map/read the model files again. On a 64 GB machine with a fast NVMe this is still visible: the INT4 fl2va test loaded 50 DiT blocks in about 23.7 s from disk, while the same load took about 1.8 s after the file was in the RAM working set. tela's native warm serve can keep weights warm across tasks. This add-on does not replace that path; it targets fresh `tela render` processes and reduces repeated weight-read I/O with a RAM disk, while keeping the official CLI and HUD. It does not change tela, its renderer, or the GPU math.
 
-The trade-off is explicit: tela's normal file-backed streaming path can run with a much lower host-RAM floor. This add-on deliberately uses *more* host RAM to hold the working set, in exchange for less repeated disk I/O and continuity across same-base tasks. On 64 GB only the dual-INT4 combination fully fitted in the tested environment; larger INT8 combinations were rejected by the health guard rather than forced.
-
-### Compliance first: do not bundle OSFMount
-
-This is an engineering-compliance note, **not legal advice**.
-
-OSFMount is a free utility from PassMark Software. "Free" is not the same as "redistributable." The installed OSFMount 3.3.1000 `Readme.txt` contains:
-
-- `Copyright (C) 2010-2026 PassMark Software` / `All Rights Reserved`;
-- an additional MIT-style permission notice for portions derived from the ImDisk Virtual Disk Driver;
-
-The OSFMount User Guide additionally contains the PassMark End User Licence
-Agreement (Part IV).
-
-The MIT notice for ImDisk-derived portions is not a blanket grant to redistribute the complete PassMark OSFMount product. The installed materials do not contain an explicit permission to repackage the OSFMount installer, executables, driver, or help files. Therefore:
-
-- **This repository and its release assets do not include OSFMount**, its installer, `osfmount.com`, `osfmount.sys`, or vendor documentation assets.
-- `scripts/install-ram-weights-helper.ps1` expects an OSFMount installation already present on the machine, locates `osfmount.com`, and stops with an instruction if it is missing. The user installs OSFMount from PassMark and accepts PassMark's EULA directly.
-- If you want to redistribute OSFMount together with this add-on, first obtain **written permission from PassMark** for the exact version and files, and include the vendor's exact licence and notices. Do not rely on the ImDisk MIT text as permission for the whole product.
-
-Tela-H3-Studio is under its **Source-Available Community License v1.0**. This add-on modifies and extends that project, so this release keeps that licence and marks its changes. tela is under the **Business Source License 1.1**; no tela binaries, source, or model weights are included here. Users obtain tela, Studio, OSFMount, and model weights under their own terms.
-
-See [COMPLIANCE.md](COMPLIANCE.md) for the file-by-file discussion and official links.
+The trade-off is explicit: tela's normal file-backed streaming path can run with a much lower host-RAM floor. This add-on deliberately uses **more host RAM** to hold the working set, in exchange for **less repeated disk I/O** and continuity across same-base tasks. On 64 GB **only the dual-INT4 combination fully fitted** in the tested environment; larger INT8 combinations were rejected by the health guard rather than forced.
 
 ### Requirements
 
@@ -74,6 +52,8 @@ The helper uses Windows scheduled tasks and the OSFMount CLI; this is Windows-on
 
 ### Installation
 
+In the commands below, `<your path>` means your Tela-H3-Studio installation directory, e.g. `F:\Tela`; `<your OSFMount path>` means your local OSFMount installation directory.
+
 Close Studio before patching it. Download/extract this release outside or beside your Studio tree.
 
 **1. Install OSFMount (user action, not bundled).**
@@ -85,32 +65,32 @@ Download and install OSFMount 3.3.1000 from the [official PassMark page](https:/
 From the release directory, with the Studio embedded Python available:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "F:\Tela"
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "<your path>"
 ```
 
 The installer:
 
 - validates `studio\app.py` and `studio\static\index.html` before writing;
 - copies `studio\ram_weights.py` and the helper/management scripts;
-- inserts the RAM hooks before the `__main__` guard; if an existing warm-engine add-on is present, it captures the original `run_cmd` before the warm wrapper and installs the RAM wrapper after it;
+- inserts the RAM hooks before the `__main__` guard and preserves the original `TaskManager.run_cmd`;
 - adds the RAM chip and panel to the Studio UI;
-- creates a backup under `<StudioRoot>\_backup\tela-ram-weights-<timestamp>\`;
+- creates a backup under `<your path>\_backup\tela-ram-weights-<timestamp>\`;
 - does **not** modify `studio_config.json`, and does **not** install the helper task or OSFMount.
 
-`-DryRun` shows what would change. `-WithTests` also copies the three non-GPU self-tests into `<StudioRoot>\scripts\`.
+`-DryRun` shows what would change. `-WithTests` also copies the three non-GPU self-tests into `<your path>\scripts\`.
 
 **3. Install the RAM-disk helper (administrator).**
 
 Open an elevated PowerShell and run the copy installed in Studio:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\install-ram-weights-helper.ps1"
+powershell -ExecutionPolicy Bypass -File "<your path>\scripts\install-ram-weights-helper.ps1"
 ```
 
 If OSFMount is in a nonstandard place:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\install-ram-weights-helper.ps1" -OsFmountPath "D:\Tools\OSFMount\osfmount.com"
+powershell -ExecutionPolicy Bypass -File "<your path>\scripts\install-ram-weights-helper.ps1" -OsFmountPath "<your OSFMount path>\osfmount.com"
 ```
 
 This registers the scheduled task `TelaRamDiskHelper` for the current user with highest privileges, writes a token-protected loopback configuration under `C:\ProgramData\TelaRamDisk\helper.json`, and adds a loopback-only firewall rule. The helper accepts only `status`, `mount(size)`, and `unmount`; it does not accept arbitrary commands or paths and operates only on its fixed RAM volume.
@@ -122,16 +102,16 @@ Restart Studio. A RAM chip is added to the top bar. At narrow window widths the 
 **Optional tests.**
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "F:\Tela" -WithTests
-& "F:\Tela\python_embeded\Scripts\python.exe" "F:\Tela\scripts\ram-weights-selftest.py"
-& "F:\Tela\python_embeded\Scripts\python.exe" "F:\Tela\scripts\ram-weights-helper-selftest.py"
-& "F:\Tela\python_embeded\Scripts\python.exe" "F:\Tela\scripts\ram-weights-native-hook-selftest.py"
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "<your path>" -WithTests
+& "<your path>\python_embeded\Scripts\python.exe" "<your path>\scripts\ram-weights-selftest.py"
+& "<your path>\python_embeded\Scripts\python.exe" "<your path>\scripts\ram-weights-helper-selftest.py"
+& "<your path>\python_embeded\Scripts\python.exe" "<your path>\scripts\ram-weights-native-hook-selftest.py"
 ```
 
 The installer's own pure-function tests run from the release directory:
 
 ```powershell
-& "F:\Tela\python_embeded\Scripts\python.exe" tests\test_installer.py
+& "<your path>\python_embeded\Scripts\python.exe" tests\test_installer.py
 ```
 
 **Uninstall.**
@@ -139,8 +119,8 @@ The installer's own pure-function tests run from the release directory:
 First run the helper uninstaller as administrator, then uninstall the Studio patch:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\uninstall-ram-weights-helper.ps1"
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "F:\Tela" -Uninstall
+powershell -ExecutionPolicy Bypass -File "<your path>\scripts\uninstall-ram-weights-helper.ps1"
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "<your path>" -Uninstall
 ```
 
 Uninstall OSFMount separately if you no longer need it. The Studio installer removes its hooks, UI and module and keeps the helper scripts so the helper uninstaller remains available. `install.py --uninstall` reports if it cannot exactly remove an injected block.
@@ -156,7 +136,7 @@ Uninstall OSFMount separately if you no longer need it. The Studio installer rem
 3. Leave **RAM disk folder / 内存盘目录** empty to use the managed OSFMount helper. Enter an existing RAM-disk root to use a pre-mounted volume instead; the add-on will not mount or unmount that external volume.
 4. **Reserve memory / 保留内存** `0` means automatic: 12.5% of total host RAM, minimum 4 GiB. A nonzero value is clamped to at least 4 GiB.
 5. Press **Save options / 保存选项**, then **Enable / 启用**.
-6. Run generations. The first task for a new command configuration runs from disk and records a baseline. A later matching task is the first one that can mount/use RAM.
+6. Run generations. **The first task for a new command configuration runs from disk and records a baseline**. A later matching task is the first one that can mount/use RAM.
 7. The panel shows the mode, provider, host RAM, baseline count, last measured private WS/commit/shared peaks, the working set and `V:\`-style mount root, copied files and the last decision.
 8. **Unload working set / 卸载工作集** or **Disable / 关闭** releases the RAM volume. Studio exit and dead-PID startup cleanup also release it.
 
@@ -164,15 +144,15 @@ The panel strings are Chinese because the target Studio deployment is Chinese; t
 
 #### Management CLI
 
-`<StudioRoot>\scripts\ram-weights.ps1` works with a running Studio (HTTP API) or with `studio_config.json` when Studio is stopped:
+`<your path>\scripts\ram-weights.ps1` works with a running Studio (HTTP API) or with `studio_config.json` when Studio is stopped:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\ram-weights.ps1" -Status
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\ram-weights.ps1" -Enable
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\ram-weights.ps1" -Disable
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\ram-weights.ps1" -Plan auto
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\ram-weights.ps1" -ReserveGB 8
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\ram-weights.ps1" -Unload
+powershell -ExecutionPolicy Bypass -File "<your path>\scripts\ram-weights.ps1" -Status
+powershell -ExecutionPolicy Bypass -File "<your path>\scripts\ram-weights.ps1" -Enable
+powershell -ExecutionPolicy Bypass -File "<your path>\scripts\ram-weights.ps1" -Disable
+powershell -ExecutionPolicy Bypass -File "<your path>\scripts\ram-weights.ps1" -Plan auto
+powershell -ExecutionPolicy Bypass -File "<your path>\scripts\ram-weights.ps1" -ReserveGB 8
+powershell -ExecutionPolicy Bypass -File "<your path>\scripts\ram-weights.ps1" -Unload
 ```
 
 | Flag | Meaning |
@@ -195,7 +175,7 @@ There is also no standalone `tela-ram` wrapper in v0.1.0. The rendering call is 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ram_weights_enabled` | `false` | Enables the native RAM route. Enabling via API also stops the warm daemon and writes `warm_engine_use=false`. |
+| `ram_weights_enabled` | `false` | Enables the native RAM route. |
 | `ram_weights_plan` | `auto` | `auto`, `both`, `te`, or `dit` |
 | `ram_weights_reserve_gb` | `0` | `0` = automatic (12.5% of host RAM, minimum 4 GiB); otherwise at least 4 GiB |
 | `ram_weights_mount_root` | `""` | Empty = managed helper; nonempty = existing RAM-disk root, never mounted/unmounted by this add-on |
@@ -221,19 +201,19 @@ and checks commit headroom. For a pre-mounted/external volume it checks free spa
 
 ### How it works
 
-- **Studio integration.** The release installs `studio\ram_weights.py` and four hook blocks. On module import, `capture_native` saves the original `TaskManager.run_cmd`. If a warm-engine add-on is present, the capture is inserted before it; the RAM wrapper is installed after it. The wrapper delegates to the previous implementation when RAM mode is disabled, and can stop a warm daemon when RAM mode is enabled.
+- **Studio integration.** The release installs `studio\ram_weights.py` and four hook blocks. On module import, `capture_native` saves the original `TaskManager.run_cmd`. The wrapper delegates to the previous implementation when RAM mode is disabled.
 - **Command recognition.** Only `tela render` commands are considered. The wrapper reads explicit `--checkpoint` and `--text-encoder` values (both `--flag value` and `--flag=value` forms). It resolves them to real files under the model roots. `--preset` and other indirect references are left to disk.
 - **First run = calibration.** A command configuration with no recorded baseline runs unmodified from disk. A background sampler reads the new tela process's Private Working Set, Working Set, shared working set and Commit peaks. The strongest private WS and commit values are stored in `logs\ram-weights-history.json` keyed by a normalized command signature. The signature ignores prompts, negative prompts, seeds and output paths, but retains model identities and the other model-affecting arguments and input paths.
 - **Selection.** On later runs the planner reads the current host's available RAM, checks the candidate volumes against the measured peak and reserve, and picks the requested/auto subset. It also checks commit headroom. If the text configuration has a generated `TELA_CACHE` quantization cache (`text=int4` / nvfp4 patterns), the TE may be marked not worth staging because the generated cache, not the source file, is what the task reads.
 - **Provider.** With an empty mount root, the wrapper asks the installed scheduled-task helper to mount a fixed-label OSFMount volume sized to the chosen files plus a small staging overhead. The client sends the session drive letters plus the registry-network mappings; the helper also scans the current session, `HKCU\Network`, the installing user's registry and file-system drives. It picks a free local letter and never shadows a mapped network drive. It writes a `.tela_ramdisk_owner` marker, grants the current user access, and returns the root path.
 - **Staging.** Files are copied with `CopyFileExW` using `FILE_FLAG_NO_BUFFERING` first, with a normal buffered fallback. Size, modification time and a cheap first/last-1 MiB check are used to verify the copy while preserving tela's cache keys. Staging is reused across tasks; an existing valid set is not copied again. Explicit unload, mode-off, an incompatible set, Studio exit or dead-PID startup cleanup release it.
 - **Execution.** The command is rewritten only at `--checkpoint` / `--text-encoder` to `V:\tela_ram_weights\...` (the letter is dynamic). The same official `bin\tela.exe render` is launched with the original `--preview on` and HUD path. The official JSON-ish/ANSI HUD is parsed by Studio as usual.
-- **No driver or engine hack.** No tela binary or serve API is modified, and no local preview runtime is built or loaded. The RAM disk is created by a separately installed OSFMount. The helper and the add-on fall back to the disk route on provider errors, missing baselines or unhealthy memory.
+- **No driver or engine hack.** No tela binary or serve API is modified. The RAM disk is created by a separately installed OSFMount. The helper and the add-on fall back to the disk route on provider errors, missing baselines or unhealthy memory.
 - **Lifecycle.** A working set lives while a suitable Studio task sequence uses it. There is no multi-Studio sharing; the design assumes one active writer at a time.
 
 ### Execution flow: what happens and what you will see
 
-1. **You enable the RAM chip.** The Studio writes `ram_weights_enabled=true`; if a warm daemon is running, it is stopped and `warm_engine_use=false` is written. No RAM disk is created yet.
+1. **You enable the RAM chip.** The Studio writes `ram_weights_enabled=true`. No RAM disk is created yet.
 2. **First task with a new configuration.** The panel may show a calibration state and the measured history count stays unchanged until completion. The official CLI runs from the original model paths. You see the usual tela HUD (loading blocks, encode, sampling, decode) but no new drive, because the memory baseline was missing. The sampler records the peaks after the process ends.
 3. **Next matching task.** If the plan is healthy, the helper mounts a new local volume. In Windows Explorer / "This PC" it appears as an ordinary local drive with a dynamic letter (in the test: `V:`). The volume label is `TelaRamWeig` on this machine (the vendor formatter truncated the configured 11+ character label), and the root contains `.tela_ramdisk_owner` plus `tela_ram_weights\`. The first such run also copies the selected files; the Studio panel shows the mode, volume size, files and mount root. The tela HUD then shows the official loading steps. The log's command line contains `--checkpoint V:\tela_ram_weights\...` and `--text-encoder V:\tela_ram_weights\...`.
 4. **Later matching tasks.** The same working set is reused without copying. In the test the RAM reuse run took 28.2 s versus 56.2 s for the disk calibration; the DiT load phase dropped from 23.7 s to about 1.8 s. Rendering still starts a fresh tela process; the difference is that the weight file is now in RAM instead of the model disk.
@@ -284,13 +264,10 @@ The timing data is not a controlled benchmark: the GPU was not idle, and the run
 | Native RAM, first use | 84.3 s | 2.3 s | Mounts 25.2 GiB RAM volume; copies 25 GiB once |
 | Fresh evidence run | 80.2 s | — | Same history signature; screenshot was taken after this run |
 | Native RAM, reuse | 28.2 s | 1.8 s | No copy; working set reused |
-| Old warm serve, cold | 120.3 s | — | Includes daemon cold start |
-| Old warm serve, hot | 24.2 s | — | `host_resident_bytes` about 28.7 GiB; not included in this release |
 
 - RAM-run private WS peak: 5.09–5.10 GiB; commit peak 17.91 GiB; shared mapping about 15.7 GiB.
 - The memory guard uses the private peak, not the reclaimable shared file pages.
 - The numeric comparison is useful but not a like-for-like benchmark: different seeds and background load were used. The load-phase difference (23.7 s → about 1.8–2.3 s) and the panel's working-set state are the primary evidence that the RAM path was active.
-- The old warm serve was faster in this hot test (24.2 s vs 28.2 s). This add-on is not a drop-in replacement for that hot host cache; the maintainer kept the warm add-on available and this release coexists with it.
 
 **Health-line failures on the 64 GB machine.** None of the following were mounted; the guard was not bypassed.
 
@@ -331,7 +308,7 @@ Non-GPU verification from a clean Studio v0.4.15 tree after the installer:
 - **No live over-limit mount.** The INT8 and preload combinations above were stopped at the planner/arithmetic; the guard was not bypassed to demonstrate an OOM.
 - **No standalone launcher.** There is no `tela-ram` wrapper; only the Studio add-on and management CLI.
 - **No "This PC" screenshot.** The drive is observed through the helper log and the panel; only a RAM-panel screenshot is included.
-- **No warm-serve A/B for INT8 combos.** Only the dual-INT4 payload had a warm/cold comparison.
+- **No controlled A/B against tela's native warm serve.** This release validates only the disk and RAM paths.
 - **No other GPU/host versions.** Only the machine table above was tested; other GPUs, Studio versions and Windows builds may need different calibration or anchors.
 - **No multi-Studio sharing test.**
 - **No automated GitHub CI yet.**
@@ -339,7 +316,7 @@ Non-GPU verification from a clean Studio v0.4.15 tree after the installer:
 ### Known limitations
 
 - **Higher host-RAM floor.** This add-on gives up tela's ability to operate with a low host-RAM footprint via file-backed streaming. It reserves a full RAM volume plus the measured private peak plus a reserve; on 64 GB the full INT8 and mixed-INT8 combinations did not fit.
-- **The hot path is not the fastest.** In the tested dual-INT4 case, the old warm serve was 24.2 s hot versus 28.2 s for the RAM route. The add-on's value is removing repeated disk I/O with the official CLI/HUD, not beating every resident cache.
+- **Not a replacement for a resident service.** This add-on targets repeated disk I/O for fresh `tela render` processes; tela's native warm serve may be faster in the hot path. It does not modify or replace tela's native warm serve.
 - **First use is slower.** The first task for a new configuration calibrates from disk. The first use of a healthy plan also copies the selected files once (25 GiB, roughly 40–50 s on this machine). Reuse is where the benefit appears.
 - **Only explicit paths are rewritten.** `--preset`, indirect model references, LoRA, VAE, tokenizer, references and output paths stay on their original locations. If a task's weights are reached through a preset, this add-on leaves them on disk.
 - **Signatures include the rest of the argument vector.** Changing an input path, model, LoRA or other model-affecting argument may require a new calibration. The signature ignores prompt/negative-prompt/seed/output.
@@ -358,12 +335,34 @@ Non-GPU verification from a clean Studio v0.4.15 tree after the installer:
 
 The core implementation (`studio/ram_weights.py`, the helper/installer scripts, the RAM UI fragments, the tests, and the first draft of this release documentation) was generated with **DeepSeek Harness**, an AI coding agent, using the `deepseek-flash` model, under the direction and review of the human maintainer. The implementation was then tested on the machine described above. The human maintainer is responsible for the repository, technical review, licensing, support and any future changes. This disclosure is part of the release; do not assume the code was written by a human or independently audited.
 
+### Compliance first: do not bundle OSFMount
+
+This is an engineering-compliance note, **not legal advice**.
+
+OSFMount is a free utility from PassMark Software. "Free" is not the same as "redistributable." The installed OSFMount 3.3.1000 `Readme.txt` contains:
+
+- `Copyright (C) 2010-2026 PassMark Software` / `All Rights Reserved`;
+- an additional MIT-style permission notice for portions derived from the ImDisk Virtual Disk Driver;
+
+The OSFMount User Guide additionally contains the PassMark End User Licence
+Agreement (Part IV).
+
+The MIT notice for ImDisk-derived portions is not a blanket grant to redistribute the complete PassMark OSFMount product. The installed materials do not contain an explicit permission to repackage the OSFMount installer, executables, driver, or help files. Therefore:
+
+- **This repository and its release assets do not include OSFMount**, its installer, `osfmount.com`, `osfmount.sys`, or vendor documentation assets.
+- `scripts/install-ram-weights-helper.ps1` expects an OSFMount installation already present on the machine, locates `osfmount.com`, and stops with an instruction if it is missing. The user installs OSFMount from PassMark and accepts PassMark's EULA directly.
+- If you want to redistribute OSFMount together with this add-on, first obtain **written permission from PassMark** for the exact version and files, and include the vendor's exact licence and notices. Do not rely on the ImDisk MIT text as permission for the whole product.
+
+Tela-H3-Studio is under its **Source-Available Community License v1.0**. This add-on modifies and extends that project, so this release keeps that licence and marks its changes. tela is under the **Business Source License 1.1**; no tela binaries, source, or model weights are included here. Users obtain tela, Studio, OSFMount, and model weights under their own terms.
+
+See [COMPLIANCE.md](COMPLIANCE.md) for the file-by-file discussion and official links.
+
 ### Relationship to other repositories
 
 - **[Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio)** — the host application. This release is an add-on patch for v0.4.15, not a fork. Its `app.py`/`index.html` hooks are marked; the project's Source-Available Community License v1.0 applies to the integration. The upstream project is not affiliated with or endorsing this add-on.
 - **[sfumato-ai/tela](https://github.com/sfumato-ai/tela)** — the official engine and CLI. No engine binaries or source are included; this project calls an existing official installation. tela is under the Business Source License 1.1; users must comply with its own terms.
 - **OSFMount / PassMark** — the RAM-disk driver and CLI. Not included; user-installed. See [COMPLIANCE.md](COMPLIANCE.md).
-- **Optional warm-engine add-on** — the maintainer's deployment also keeps a local warm-serve/preview-runtime add-on. It is not part of this release. The installer detects the warm `app.py` marker and inserts the native capture before that wrapper; enabling RAM stops the warm daemon and sets `warm_engine_use=false`.
+
 
 ### License
 

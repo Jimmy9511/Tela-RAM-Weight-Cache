@@ -4,5 +4,4 @@ RAM working-set load (paths redacted; prompt file content is not included):
 [17:42:38] [CMD] <STUDIO>\bin\tela.exe render --models "<MODELS>" --checkpoint V:\tela_ram_weights\diffusion_models\minimax-h3-fl2va-int4.safetensors --quant dit=w4a8 --text-encoder V:\tela_ram_weights\text_encoders\qwen3vl_32b_minimax_h3_int4.safetensors --quant vae-video-dec=int8 --quant text=w4a8 --cuda-graph auto --vram-budget 13800mb --qkv-chunk auto --lora minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors:1:branch --sampler euler --cfg 1.0 --shift 6/3 --steps 8 --size 928x544 --frames 56 --audio generate --crf 16 --pix-fmt yuv420p --seed 901 --window-frames 73 --preview on --prompt @<STUDIO>\outputs\cache\<prompt>.txt -o <STUDIO>\outputs\videos\<output>.mp4
 
 The only modified model arguments are --checkpoint and --text-encoder: both
-point at the RAM volume. The binary is the official bin\tela.exe, not a
-patched preview runtime.
+point at the RAM volume. The binary is the official bin\tela.exe.

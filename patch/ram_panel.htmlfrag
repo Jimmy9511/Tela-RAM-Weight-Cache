@@ -61,7 +61,7 @@
     <button class="btn btn-sm" id="rwUnloadBtn">卸载工作集</button>
     <button class="btn btn-sm" id="rwRefreshBtn">刷新</button>
   </div>
-  <div class="rw-note">只改写官方 <b>tela render</b> 启动命令中的 --checkpoint / --text-encoder 为内存盘绝对路径；LoRA、VAE、缓存和输出仍走原路径。首次未测量的配置会先走磁盘并记录原生进程内存峰值；不健康或失败自动回退磁盘。启用此模式会停用常驻 serve 并停止其进程。</div>
+  <div class="rw-note">只改写官方 <b>tela render</b> 启动命令中的 --checkpoint / --text-encoder 为内存盘绝对路径；LoRA、VAE、缓存和输出仍走原路径。首次未测量的配置会先走磁盘并记录原生进程内存峰值；不健康或失败自动回退磁盘。</div>
 </div>
 <script>
 (function () {

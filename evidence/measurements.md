@@ -36,8 +36,6 @@ Model: `minimax-h3-fl2va-int4.safetensors`; TE:
 | Native RAM, first use | 84.3 s | 2.3 s | Mounts 25.2 GiB RAM volume; copies 25 GiB once |
 | Fresh evidence run | 80.2 s | — | Same history signature; fresh screenshot below |
 | Native RAM, reuse | 28.2 s | 1.8 s | No copy; working set reused |
-| Old warm serve, cold | 120.3 s | — | Includes daemon cold start |
-| Old warm serve, hot | 24.2 s | — | `host_resident_bytes` about 28.7 GiB |
 
 Details:
 
@@ -45,8 +43,7 @@ Details:
 - RAM-run private WS peak: 5.09–5.10 GiB; commit peak 17.91 GiB; shared
   mapping about 15.7 GiB. The planner uses the non-reclaimable private peak,
   not the shared file mapping.
-- The first four rows are the native one-shot CLI path. The last two rows use
-  the optional local warm-serve add-on (not part of this release).
+- All rows are the native one-shot CLI path.
 - The measured eviction-free load phase (DiT) moved from 23.7 s on disk to
   about 1.8–2.3 s when the file was in the RAM working set. Other weights
   (LoRA, VAE, tokenizer, etc.) still come from their original paths.

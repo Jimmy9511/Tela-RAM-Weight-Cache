@@ -1,6 +1,6 @@
 # Design notes and engineering history
 
-This file is the technical appendix to the [Chinese README](../README_CN.md)
+This file is the technical appendix to the [Chinese README](../README.md)
 and [English README](../README_EN.md).
 It records how the RAM add-on behaves, why the health line is where it is, and
 what was deliberately not forced.
@@ -13,19 +13,9 @@ The add-on is a Studio extension, not a tela engine change:
 - `studio/app.py` gets a capture block and an install block before its
   `if __name__ == "__main__":` guard.
 - `capture_native` stores the original `TaskManager.run_cmd`.
-- If a warm-engine add-on has already wrapped `run_cmd`, the installer puts
-  the capture before that wrapper and installs the RAM wrapper **after** it.
-  That makes the RAM wrapper the outermost decision layer: when RAM is on it
-  can stop the warm daemon and invoke the saved original command; when RAM is
-  off it delegates to the warm wrapper unchanged.
 - The wrapper only considers `tela render` commands. It rewrites explicit
   `--checkpoint` / `--text-encoder` arguments and leaves everything else
   alone.
-
-The release does not ship or modify the optional warm engine. It only
-preserves the ordering when one is already present. The warm guard in the
-maintainer's own deployment (refusing warm activation while RAM is enabled)
-is a separate local change and is not required for the release to function.
 
 ## 2. First-run calibration and history
 
@@ -146,11 +136,8 @@ installer:
 1. validates the target Studio tree and preflight-compiles the generated
    `app.py` before writing;
 2. copies the module and helper scripts;
-3. inserts the hooks before the main guard; if the warm marker is present it
-   captures the original command before that wrapper and installs the RAM
-   wrapper after it;
-4. inserts the RAM chip and panel, using the existing warm chip as an anchor
-   if present, otherwise the models chip;
+3. inserts the hooks before the main guard and installs the RAM wrapper;
+4. inserts the RAM chip and panel;
 5. creates `_backup\tela-ram-weights-<timestamp>\`;
 6. does not write `studio_config.json`, does not install OSFMount and does not
    register the helper task;
@@ -158,9 +145,7 @@ installer:
 
 `install.py --uninstall` removes the injected blocks, chip, panel, module and
 the copied tests (when they still match the package). It leaves the helper
-scripts so the separate helper uninstaller can run. The Studio installer
-supports a pre-existing warm add-on by ordering, but the warm engine itself is
-not part of this release.
+scripts so the separate helper uninstaller can run.
 
 In a clean Tela-H3-Studio v0.4.15 tree, the installed self-tests reported
 26/26, 2/2 and 5/5; the installer's pure-function tests passed 3/3. Those
@@ -177,9 +162,8 @@ capture; there is no automated browser UI test.
 - It requires a user-installed OSFMount. The vendor EULA/freeware terms are
   discussed in [COMPLIANCE.md](../COMPLIANCE.md); no redistribution permission
   was obtained.
-- The add-on keeps the official tela CLI and HUD. The maintainer's optional
-  warm serve remains separate; in the tested hot case it was still about 4 s
-  faster than the native RAM route.
+- The add-on keeps the official tela CLI and HUD. It does not replace tela's
+  native warm serve; it focuses on fresh `tela render` processes.
 
 ## 9. Open validation
 

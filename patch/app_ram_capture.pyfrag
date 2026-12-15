@@ -1,4 +1,4 @@
-# [ram-weights patch] capture the unmodified run_cmd before warm_engine wraps it
+# [ram-weights patch] capture the unmodified run_cmd before other app.py wrappers
 try:
     from studio import ram_weights as _ram_weights
     _ram_weights.capture_native(sys.modules[__name__])
