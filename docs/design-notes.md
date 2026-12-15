@@ -1,6 +1,7 @@
 # Design notes and engineering history
 
-This file is the technical appendix to the bilingual [README](../README.md).
+This file is the technical appendix to the [Chinese README](../README_CN.md)
+and [English README](../README_EN.md).
 It records how the RAM add-on behaves, why the health line is where it is, and
 what was deliberately not forced.
 

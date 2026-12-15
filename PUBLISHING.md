@@ -14,10 +14,12 @@ this package.
 - First tag: `v0.1.0`
 - Release asset: `Tela-RAM-Weight-Cache-v0.1.0.zip`
 
-The `README.md` is the bilingual repository landing page. `RELEASE_NOTES.md`
-is written to be pasted as a self-contained GitHub Release body (no relative
-file links). The release zip contains the complete package, including
-`evidence/studio-ram-panel.png`.
+`README.md` is the Chinese repository landing page (GitHub's default).
+`README_CN.md` mirrors it, and `README_EN.md` is the English version with a
+link back to the Chinese page. `RELEASE_NOTES.md` is Chinese-first with an
+English section, written to be pasted as a self-contained GitHub Release body
+(no relative file links). The release zip contains the complete package,
+including `evidence/studio-ram-panel.png`.
 
 ## Commands (if you want to make a local git repo)
 
@@ -55,4 +57,4 @@ user media.
 - [ ] Do not add tela binaries/source or model weights.
 - [ ] Review `COMPLIANCE.md` and the current upstream terms yourself.
 - [ ] Accept that no GitHub CI has run; the evidence is from the local
-      Windows machine described in the README.
+      Windows machine described in the README files.

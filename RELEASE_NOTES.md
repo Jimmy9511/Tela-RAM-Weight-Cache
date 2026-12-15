@@ -1,11 +1,152 @@
 # Tela RAM Weight Cache v0.1.0 — 2026-12-15
 
-[English](#english) · [中文](#中文)
+[中文](#中文) · [English](#english)
 
-**Full documentation, installation steps and evidence: see `README.md` and
-`COMPLIANCE.md` in the repository.**
+**完整文档、安装步骤与证据见仓库中的 `README_CN.md` / `README_EN.md` 与 `COMPLIANCE.md`。**
+
+## 中文
+
+### 一句话简介
+
+一款面向 **Tela-H3-Studio** 与官方 **`tela render`** CLI 的 Windows 插件：在
+64 GB 内存、RTX 4080 16 GB 这一级别的机器上，把选定的 DiT / 文本编码器文件放入
+OSFMount 内存盘，减少同一底模连续生成时重复读取权重文件带来的磁盘 I/O。
+
+### 开发理由
+
+Studio 几乎每个任务都会新建 `tela render` 进程，新进程每次都要从磁盘重新加载模型。
+本插件保留官方 CLI 和 HUD，只把两个显式模型参数改为内存盘路径。它不是常驻引擎
+（warm serve）的替代品：本次测试中，旧常驻引擎在热态下仍更快（24.2 秒对
+28.2 秒），但内存盘路径不需要自行编译预览运行时。
+
+### 本版包含
+
+- 只提供 RAM 路径的 Studio 插件与安装器（`install.ps1` / `installer/install.py`）；
+- OSFMount 助手和管理脚本（助手由用户自行安装，本发布不分发驱动）；
+- 保留官方 CLI 的 HUD，不修改 tela 二进制；
+- 不依赖 GPU 的自测与安装器测试；
+- 真实的 Studio 面板截图与脱敏证据。
+
+### 兼容性与要求
+
+测试环境：Windows 10 22H2、Tela-H3-Studio v0.4.15、tela v0.5.21（官方
+cu134）、OSFMount 3.3.1000、RTX 4080 16 GB、64 GB 主机内存。
+
+需要用户自行安装 OSFMount；安装助手需要管理员权限。仅支持 Windows x64；当前
+针对 Studio v0.4.15 的安装插入点。它是 Studio 插件，不是独立的 `tela` 包装 CLI。
+
+### OSFMount 合规说明
+
+本发布**不包含 OSFMount**。OSFMount 是 PassMark 的免费软件，但本机安装的
+OSFMount 3.3.1000 附带的 `Readme.txt` 同时包含 PassMark 的“All Rights Reserved”
+和面向 ImDisk 衍生部分的 MIT 声明；用户指南中另有 PassMark EULA。未发现允许
+重新分发完整 OSFMount 包的明确授权，因此助手只调用用户本机已安装的副本。若要
+捆绑 OSFMount，请先取得 PassMark 的书面许可。这是合规讨论，不是法律意见。详见
+仓库中的 `COMPLIANCE.md`。
+
+### 安装摘要
+
+```powershell
+# 1. 自行从 PassMark 官方页面安装 OSFMount。
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "F:\Tela"
+# 2. 以管理员身份打开 PowerShell：
+powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\install-ram-weights-helper.ps1"
+# 3. 重启 Studio，打开顶部工具栏的 RAM 胶囊按钮。
+```
+
+Studio 补丁会在 `_backup\tela-ram-weights-<timestamp>` 下创建备份。它不会安装
+OSFMount 或助手计划任务。
+
+### 快速使用
+
+打开 RAM 面板，选择 `auto` / `both` / `te` / `dit`；**内存盘目录**留空时使用管理
+助手，**保留内存**填 `0` 表示自动（12.5%，至少 4 GiB），也可以填入数值；保存
+并启用。新配置的首次运行会走磁盘校准；之后的相同配置任务才可能挂载内存盘工作集。
+随后面板会显示工作集（例如 `both`、25.2 GiB、`V:\`），官方 tela HUD 继续显示
+加载、采样和解码。
+
+管理 CLI 参数：`-Status`、`-Enable`、`-Disable`、`-Plan auto|both|te|dit`、
+`-ReserveGB N`、`-MountRoot PATH`、`-Unload`、`-Port N`。
+
+规划器没有 `-force` 开关，也无法绕过内存安全线。`-Plan auto` 表示自动选择，
+`-ReserveGB` 设置内存安全线中唯一需要手动调整的保留内存。唯一带强制意味的操作是
+助手的安全回退：正常卸载失败后，助手会对自身空闲、卷标固定的内存盘改用 OSFMount
+`-D`。
+
+### 底层原理（简版）
+
+`studio/ram_weights.py` 包装 Studio 的 `TaskManager.run_cmd`。对于 `tela render`，
+首次运行会记录实测的私有工作集/提交内存峰值，按“可用内存 >= 卷 + 峰值 + 保留内存”
+选择内存盘子集，通过 OSFMount 助手挂载并复制文件，只改写显式的 `--checkpoint` /
+`--text-encoder`，然后启动**官方** CLI。它不修改 tela 二进制、serve API 或 GPU
+计算。工作集会在匹配任务之间复用，并在卸载、关闭、Studio 退出或清理已失效的 PID
+时释放。
+
+### 实际现象
+
+新配置的首次运行会走磁盘，通常不会出现新的内存盘。之后匹配的任务可以挂载本地
+内存盘；本次实测在“此电脑”中显示为 `V:`，卷标为 `TelaRamWeig`（OSFMount 格式化
+时截断了配置的标签）。Studio 面板会显示已挂载的工作集，官方 tela HUD 继续显示
+加载、采样和解码；日志中记录的命令行包含 `--checkpoint V:\tela_ram_weights\...`
+和 `--text-encoder V:\tela_ram_weights\...`。助手不可用或内存安全线不通过时，
+不会出现新的内存盘，任务会回退到磁盘。裁剪后的真实面板截图位于发布 zip 的
+`evidence/studio-ram-panel.png`；仓库 README 内嵌了它。
+
+### 使用的工具与测试环境
+
+测试环境：Tela-H3-Studio v0.4.15、tela v0.5.21（官方 cu134）、OSFMount 3.3.1000、
+Windows 10 22H2（build 19045）、AMD Ryzen 7 5800X3D、64 GB 主机内存、
+NVIDIA RTX 4080 16 GB（驱动 621.47）、Python 3.10.7、Windows PowerShell 5.1。
+不包含 tela 二进制、OSFMount 文件、模型权重或生成媒体。
+
+### 验证摘要
+
+成功路径：INT4 fl2va DiT + INT4/w4a8 文本编码器 + turbo 8 步 LoRA，时长 2.5 秒、
+约 0.5 MP（928×544，56 帧）。磁盘校准 56.2 秒；首次使用内存盘 84.3 秒（含一次
+25 GiB 复制）；内存盘复用 28.2 秒。私有工作集峰值约 5.1 GiB，提交内存约
+17.9 GiB。README 中的截图显示 25.2 GiB 工作集与 5 组实测基线。
+
+在 64 GB 机器上，更大的 INT8 组合无法完整放入内存盘：双 INT8 约需 65.7 GiB，
+INT8 DiT + INT4 文本编码器约需 53.8 GiB，`--preload-codecs on` + 仅 DiT 的实验
+约需 52.7–54.3 GiB，都超过了当时约 48–50 GiB 的可用内存。没有强行挂载这些方案。
+单次 `tela render` 的 `--preload-codecs on` 只是进程内预载，不是跨任务的主机缓存。
+
+在全新的 Studio v0.4.15 副本上，不依赖 GPU 的测试结果：26/26、2/2、5/5；安装器
+测试 3/3。
+
+### 已知缺陷 / 未完成项
+
+- 预览版，只在上述机器和版本上测试；
+- 主机内存门槛高于 tela 原本基于文件映射的流式加载路径；
+- 双 INT4 热态测试中，旧常驻引擎仍更快；本发布既不包含也不退役它；
+- 尚未做物理磁盘字节计数器 A/B 对照、固定随机种子的逐帧一致性测试、强制页面文件
+  压力测试；
+- 只改写显式 `--checkpoint` / `--text-encoder`；`--preset` 和间接引用仍在磁盘；
+- 没有独立启动器；请通过 Studio 界面或管理 CLI 使用；
+- 在 1440 px 宽度下，Studio 顶部工具栏的 RAM 胶囊可能截断文字，但悬停提示和点击
+  区域仍在；
+- OSFMount 是需要管理员安装的外部依赖，本发布不重分发它。
+
+### 代码来源与仓库关联
+
+由 **DeepSeek Harness**（`deepseek-flash`）AI 编码代理在人类维护者的指导下实现，
+并在上述机器上测试。人类维护者对仓库、支持和许可负责。
+
+关联：[Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio)、
+[sfumato-ai/tela](https://github.com/sfumato-ai/tela)、
+[OSFMount](https://www.osforensics.com/tools/mount-disk-images.html)（不随包
+分发）。本插件未获得这些项目的认可或背书。
+
+### 许可
+
+Source-Available Community License, Version 1.0，沿用 Tela-H3-Studio。见仓库中的
+`LICENSE` 与 `COMPLIANCE.md`。该许可证并非经 OSI 认可的开源许可证；tela 为
+BSL 1.1；本发布不包含 tela 二进制、OSFMount 二进制、模型权重或生成媒体。
 
 ## English
+
+**Full documentation, installation steps and evidence: see `README_CN.md` /
+`README_EN.md` and `COMPLIANCE.md` in the repository.**
 
 ### One-line summary
 
@@ -104,7 +245,7 @@ and decoding; the debug command contains `--checkpoint V:\tela_ram_weights\...`
 and `--text-encoder V:\tela_ram_weights\...`. If the helper or health check is
 unavailable, no drive appears and the task falls back to disk. The cropped
 real panel screenshot is `evidence/studio-ram-panel.png` inside the release
-zip; the repository README embeds it.
+zip; the repository README files embed it.
 
 ### Tools and test rig
 
@@ -163,136 +304,3 @@ bundled). This add-on is not affiliated with or endorsed by those projects.
 Source-Available Community License v1.0, inherited from Tela-H3-Studio. See
 `LICENSE` and `COMPLIANCE.md` in the repository. tela is BSL 1.1; no tela
 binaries, OSFMount binaries, model weights or generated media are included.
-
-## 中文
-
-### 一句话简介
-
-面向 **Tela-H3-Studio** 与官方 **`tela render`** CLI 的 Windows 插件：在
-64 GB 内存 + RTX 4080 16 GB 级别的机器上，把选定的 DiT / 文本编码器文件缓存到
-OSFMount 内存盘，减少同底座连续生成时重复读取权重文件的磁盘 I/O。
-
-### 开发理由
-
-Studio 几乎每个任务都会新建 `tela render` 进程，新进程每次都要从磁盘加载模型。
-本插件保留官方 CLI 和 HUD，只把两个显式模型参数指向 RAM 盘。它不是常驻 serve
-的替代品：本次测试中旧常驻 serve 热态仍更快（24.2 s 对 28.2 s），但 RAM 路线
-不需要自编译预览运行时。
-
-### 本版包含
-
-- 仅 RAM 的 Studio 插件与安装器（`install.ps1` / `installer/install.py`）；
-- OSFMount 助手和管理脚本（助手是用户自行安装的计划任务，不分发驱动）；
-- 保留官方 CLI 的 HUD，不修改 tela 二进制；
-- 非 GPU 自测与安装器测试；
-- 真实 Studio 面板截图与脱敏证据。
-
-### 兼容性与要求
-
-测试环境：Windows 10 22H2、Tela-H3-Studio v0.4.15、tela v0.5.21（官方
-cu134）、OSFMount 3.3.1000、RTX 4080 16 GB、64 GB 主机内存。
-
-需要用户自行安装 OSFMount；安装助手需要管理员。仅支持 Windows x64；当前针对
-Studio v0.4.15 锚点。它是 Studio 插件，不是独立的 `tela` 包装 CLI。
-
-### OSFMount 合规
-
-本发布**不包含 OSFMount**。PassMark 产品是免费软件，但本机 Readme 同时有
-PassMark “All Rights Reserved”、面向 ImDisk 衍生部分的 MIT 声明以及 User Guide
-中的 PassMark EULA，没有找到重新分发完整 OSFMount 包的明确授权，因此助手只调用
-用户本机已安装的副本。若要捆绑 OSFMount，先取得 PassMark 书面许可。这是合规
-讨论，不是法律意见。详见仓库中的 `COMPLIANCE.md`。
-
-### 安装摘要
-
-```powershell
-# 1. 自行从 PassMark 官方页面安装 OSFMount。
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "F:\Tela"
-# 2. 管理员 PowerShell：
-powershell -ExecutionPolicy Bypass -File "F:\Tela\scripts\install-ram-weights-helper.ps1"
-# 3. 重启 Studio，打开顶栏 RAM 胶囊。
-```
-
-Studio 补丁会在 `_backup\tela-ram-weights-<timestamp>` 备份。它不会安装
-OSFMount 或助手任务。
-
-### 快速使用
-
-打开 RAM 面板，选 `auto` / `both` / `te` / `dit`；**内存盘目录**留空使用管理
-助手，**保留内存** `0` = 自动（12.5%，至少 4 GiB），也可填数值；保存并启用。
-新配置的第一次任务走磁盘校准；之后的同配置任务可能挂载 RAM 工作集。随后面板
-显示工作集（例如 `both`、25.2 GiB、`V:\`），官方 tela HUD 继续显示加载、采样、
-解码。
-
-管理 CLI 参数：`-Status`、`-Enable`、`-Disable`、`-Plan auto|both|te|dit`、
-`-ReserveGB N`、`-MountRoot PATH`、`-Unload`、`-Port N`。
-
-没有 `-force` 规划器强开。`-Plan auto` 是自动模式，`-ReserveGB` 调整安全线中
-可手调的部分。唯一带 force 的是助手在正常卸载失败后对自己空闲固定标签卷使用
-`-D` 的安全回退。
-
-### 底层原理（简版）
-
-`studio/ram_weights.py` 包装 Studio 的 `TaskManager.run_cmd`。对 `tela render`
-命令，首次运行记录实测 private-WS/commit 峰值，按“可用内存 >= 卷 + 峰值 +
-保留量”选 RAM 子集，通过 OSFMount 助手挂载/复制，只改写显式 `--checkpoint` /
-`--text-encoder`，然后启动**官方** CLI。不改 tela 二进制、serve API 或 GPU
-计算。工作集在匹配任务间复用，在卸载、关闭、Studio 退出或 dead-PID 清理时释放。
-
-### 实际现象
-
-新配置的第一次任务走磁盘，通常不会出现新盘。之后匹配的任务可挂载本地 RAM 卷；
-本次实测在“此电脑”中显示为 `V:`，卷标为 `TelaRamWeig`（厂商格式化程序截断了
-配置标签）。Studio 面板显示已挂载工作集，官方 tela HUD 继续显示加载、采样、解码；
-调试命令中出现 `--checkpoint V:\tela_ram_weights\...` 与
-`--text-encoder V:\tela_ram_weights\...`。助手或健康检查不可用时不会出现新盘，
-任务回退磁盘。裁剪后的真实面板截图是发布 zip 里的
-`evidence/studio-ram-panel.png`；仓库 README 内嵌了它。
-
-### 引用工具与测试机器
-
-测试环境：Tela-H3-Studio v0.4.15、tela v0.5.21（官方 cu134）、OSFMount 3.3.1000、
-Windows 10 22H2（build 19045）、AMD Ryzen 7 5800X3D、64 GB 主机内存、
-NVIDIA RTX 4080 16 GB（驱动 621.47）、Python 3.10.7、Windows PowerShell 5.1。
-不包含 tela 二进制、OSFMount 文件、模型权重或生成媒体。
-
-### 验证摘要
-
-成功路径：INT4 fl2va + INT4/w4a8 TE + turbo 8-step LoRA，2.5 s / 0.5 MP，
-928×544。磁盘校准 56.2 s；首次 RAM 84.3 s（含一次 25 GiB 复制）；RAM 复用
-28.2 s。private WS 峰值约 5.1 GiB，commit 约 17.9 GiB。README 中截图显示
-25.2 GiB 工作集与 5 组实测基线。
-
-64 GB 机器装不下更大的 INT8 组合：双 INT8 约需 65.7 GiB，INT8 DiT + INT4 TE
-约需 53.8 GiB，`--preload-codecs on` + 仅 DiT 实验约需 52.7–54.3 GiB，都超过
-当时约 48–50 GiB 可用量。没有强跑这些方案。单次 render 的
-`--preload-codecs on` 只是进程内预载，不是跨任务主机缓存。
-
-干净 Studio v0.4.15 上的非 GPU 测试：26/26、2/2、5/5，安装器测试 3/3。
-
-### 已知缺陷 / 未完成项
-
-- 预览版，只在上述机器/版本测试；
-- 主机内存门槛高于 tela 文件映射流式加载路径；
-- 双 INT4 热态测试中旧常驻 serve 仍更快；本发布既不包含也不退役它；
-- 尚未做物理磁盘字节计数器 A/B、固定 seed 帧级一致性、强制 pagefile 压力测试；
-- 只改写显式 `--checkpoint` / `--text-encoder`；preset 和间接引用仍在磁盘；
-- 没有独立启动器；通过 Studio UI 或其管理 CLI 使用；
-- 1440 px 下 Studio 顶栏胶囊可能截断文字，title 提示与点击区域仍在；
-- OSFMount 是外部管理员安装依赖，本发布不重分发它。
-
-### 代码来源与仓库关联
-
-由 **DeepSeek Harness**（`deepseek-flash`）AI 编码代理在人类维护者指导下实现，
-并在上述机器测试。人类维护者对仓库、支持与许可负责。
-
-关联：[Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio)、
-[sfumato-ai/tela](https://github.com/sfumato-ai/tela)、
-[OSFMount](https://www.osforensics.com/tools/mount-disk-images.html)（不随包
-分发）。本插件未获这些项目的认可或背书。
-
-### 许可
-
-Source-Available Community License v1.0，沿用 Tela-H3-Studio。见仓库中的
-`LICENSE` 与 `COMPLIANCE.md`。tela 为 BSL 1.1；本发布不包含 tela 二进制、
-OSFMount 二进制、模型权重或生成媒体。
