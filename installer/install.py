@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Install the RAM Weight Cache add-on into a Tela-H3-Studio tree.
 
 This is the RAM-only Studio integration layer.  It intentionally does not
@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 PKG = Path(__file__).resolve().parent.parent
 
 CAPTURE_MARK = "# [ram-weights patch] capture"

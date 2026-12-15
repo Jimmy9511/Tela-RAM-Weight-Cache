@@ -3,6 +3,58 @@
 All numbers below are from the development machine and the RAM-only add-on.
 They are engineering evidence, not a controlled benchmark.
 
+## v0.2.1 verification (2026-12-16, Studio v0.5.1)
+
+### One-pass -> two-pass stage switch (fix target)
+
+Low-resolution swap test (INT4 ref2va + INT4/w4a8 TE + Pika LoRA, 512x224,
+141 frames, `audio generate`), observed on the production Studio while
+developing v0.2.1:
+
+- One-pass (`latent_upscaler=off`): 02:57 disk calibration recorded 5.15 GiB;
+  02:59:29 task hit RAM `both`, measured peak 5.23 GiB (03:00:46 log).
+- Two-pass (`--latent-upscaler h3_upscaler_lms_v0.1.safetensors:denoise=0.45:x1.5`):
+  03:05 task required disk calibration and released `V:`; that run (mp=1.5) was
+  cancelled. 03:07:47 at mp=0.1 calibrated from disk and recorded 5.89 GiB at
+  03:09:42; 03:11:01 and 03:12:47 then hit RAM exactly. That is the
+  interruption fixed in v0.2.1.
+- Command comparison: the one-pass and two-pass commands differ only by the
+  `--latent-upscaler h3_upscaler_lms_v0.1.safetensors:denoise=0.45:x1.5` pair.
+  Two-stage family `47e9c9e2...`; the same command without that option hashes
+  to `5664f856...`, which equals the single-stage baseline `465f3656...`
+  family. Studio did not switch the checkpoint, TE, LoRA or quantisation.
+- Fix: `base_family_key` plus same-weight stage-sibling matching. With only a
+  covering single-stage baseline, a two-pass run is estimated as
+  `max(ceil(peak * 1.8), peak + 2 GiB)` (commit peak scaled the same way);
+  a real two-pass baseline is preferred, and a single-stage run covered only
+  by a two-pass baseline reuses the conservative two-pass peak.
+- Real-history/state replay: copied production history and removed the 47e9
+  two-pass entries, keeping the 465f single-stage baseline (5.23 GiB). With
+  the real current `V:` working set and release/stage replaced by throwing
+  sentinels, replaying the 03:12 two-pass command produced: `match=stage`,
+  conservative peak 9.41 GiB, commit 36.53 GB, plan `both`,
+  25.17 + 9.41 + 6.0 = 40.58 GiB <= 48.9 GiB available, no release/copy,
+  command paths on `V:\`. The measured two-pass peak (5.89 GiB) is below the
+  conservative estimate.
+- Scope: no new full-length GPU run was added for v0.2.1. The measured
+  one-pass/two-pass peaks above are existing production observations; the fix
+  validation is the non-GPU suite plus the real-history/state replay.
+
+### Non-GPU tests (clean Studio v0.5.1 copy)
+
+| Test | Result |
+|---|---:|
+| `scripts\ram-weights-selftest.py` | 67 PASS / 0 FAIL |
+| `scripts\ram-weights-helper-selftest.py` | 2 PASS / 0 FAIL |
+| `scripts\ram-weights-native-hook-selftest.py` | 10 PASS / 0 FAIL |
+| `scripts\ram-weights-panel-selftest.js` (`node`, fake DOM) | 6 PASS / 0 FAIL |
+| `tests\test_installer.py` | 6 tests passed |
+
+`install.ps1 -Uninstall` restores `studio/app.py` and `studio/static/index.html`
+byte-identically to the clean v0.5.1 files.
+
+---
+
 ## v0.2.0 verification (2026-12-16, Studio v0.5.1)
 
 Same development machine (Windows 10 22H2, Ryzen 7 5800X3D, 64 GB RAM,
@@ -42,7 +94,7 @@ Request: INT4 ref2va DiT (`minimax-h3-ref2va-int4.safetensors`) + INT4/w4a8 TE
   not shorten diffusion math. Short clips show a larger load-phase win (see
   the v0.1.0 dual-INT4 history below).
 
-### Non-GPU tests (clean Studio v0.5.1 copy)
+### Non-GPU tests at v0.2.0 (historical; superseded by the v0.2.1 table above)
 
 | Test | Result |
 |---|---:|

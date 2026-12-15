@@ -41,7 +41,11 @@ with a model-family key and a payload descriptor.
   (`--steps`, `--sampler`, `--knots`, `--shift`) replaced by placeholders.
   Model identifiers, quantisation, LoRA, CUDA graph, VRAM budget,
   latent-upscaler model/scale, pixel upscaler, refmods and spark settings
-  stay in the family key.
+  stay in the family key. Because that split made a one-pass/two-pass toggle
+  look like a new weight family, v0.2.1 adds a second key: `base_family_key`
+  hashes the same payload with `--latent-upscaler` removed. For a single-stage
+  command `base_family == family`; for a two-stage command it equals the
+  single-stage sibling's family.
 - **Payload envelope** (`payload_descriptor`): width/height, frames,
   pixel-frames, reference-image pixels, latent-upscaler scale and audio mode.
   A guide's frames are the generated frames, not the trimmed output frames.
@@ -56,6 +60,37 @@ that tolerance adds a 1.5× peak uplift. Same-audio baselines are preferred;
 if only a different audio mode covers the payload, 1 GiB is added. The
 adjusted worst peak becomes the conservative planner input. A payload outside
 every envelope calibrates from disk once and extends the family.
+
+### 2.1 One-pass/two-pass stage siblings (v0.2.1)
+
+Adding the second pass only appends `--latent-upscaler <model>:denoise=...:x1.5`;
+checkpoint, TE, LoRA and quantisation are unchanged. The stage is therefore
+not a weight-family switch. When exact and same-family baselines miss, the
+planner calls `choose_stage_sibling_baseline` with the current `base_family`,
+matching new entries by `base_family` and older single-stage entries through
+`family == base_family` (no migration needed).
+
+- A covering two-stage baseline is preferred for a two-stage run.
+- With only a covering single-stage baseline, the two-stage peak is uplifted
+  by `max(peak × 1.8, peak + 2 GiB)`; the commit peak gets the same treatment.
+  When the latent scale is above 1.5, the factor is multiplied by
+  `(scale / 1.5)²`. This is deliberately conservative: observed two-stage
+  peaks were 1.13× (0.1 MP, 5.23→5.89 GiB) and roughly 1.3–1.4× (1.5 MP
+  full-length), so the heuristic over-estimates. A plan that still misses the
+  memory/commit gate falls back to one disk calibration.
+- A single-stage run covered only by a two-stage baseline reuses the
+  two-stage peak directly (conservative, no uplift), so stage toggling in both
+  directions avoids an unnecessary recalibration once entries exist.
+- Audio preference (+1 GiB for a different audio mode), payload excess uplift
+  (1.5×) and the health line are applied unchanged.
+
+`record_measurement` stores `base_family`; payloads also record `stage2`,
+`latent_spec` and `scale`. Old payloads without `stage2` infer it from
+`scale > 1.0`. Older two-stage entries that predate `base_family` are still
+matched exactly and by same family; their `base_family` is backfilled on the
+next exact run, so a reverse switch to a new single-stage payload may calibrate
+once. Logs, the panel chip and the RAM panel show `match=stage` as
+“同权重族阶段复用” / “same-weight stage reuse” with the two-stage margin.
 
 Baselines recorded by v0.1.0 (no `signature_version`) are kept for audit and
 are not matched. Local v2 baselines can be enriched with family/payload
@@ -191,7 +226,7 @@ installer is consumed, restoring `app.py` and `index.html` byte-for-byte. It
 leaves the helper scripts so the separate helper uninstaller can run.
 
 In a clean Tela-H3-Studio v0.5.1 tree, the installed self-tests reported
-58/58 (unit), 2/2 (helper), 10/10 (native hook) and 5/5 (Node fake-DOM panel);
+67/67 (unit), 2/2 (helper), 10/10 (native hook) and 6/6 (Node fake-DOM panel);
 the installer's pure-function tests passed 6/6. Uninstall was checked to
 restore the clean `app.py` / `index.html` byte-for-byte. The panel test uses a
 fake DOM, not a real browser; the real UI was verified manually with the

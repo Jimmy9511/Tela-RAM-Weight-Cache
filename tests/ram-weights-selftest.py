@@ -484,13 +484,15 @@ def main() -> int:
         cfg_fam = dict(cfg, ram_weights_mount_root=str(famroot), ram_weights_reserve_gb=4.0)
         fam_app.cfg = cfg_fam
 
-        def fam_cmd(guide, size, audio="forced", seed=1, out="out.mp4", steps=None):
+        def fam_cmd(guide, size, audio="forced", seed=1, out="out.mp4", steps=None,
+                    latent=True, latent_spec="up.safetensors:denoise=0.45:x1.5"):
             c = [str(ROOT / "bin" / "tela.exe"), "render",
                  "--models", str(models), "--checkpoint", "ckpt.safetensors",
                  "--text-encoder", "te.safetensors",
                  "--ref", str(img), "--ref", str(guide), "--size", size, "--audio", audio,
-                 "--seed", str(seed), "-o", str(tmp / out),
-                 "--latent-upscaler", "up.safetensors:denoise=0.45:x1.5"]
+                 "--seed", str(seed), "-o", str(tmp / out)]
+            if latent:
+                c += ["--latent-upscaler", latent_spec]
             if steps is not None:
                 c += ["--steps", str(steps)]
             return c
@@ -499,6 +501,7 @@ def main() -> int:
         base_refs, _ = rw.collect_model_refs(base_cmd, cfg_fam, None, ROOT)
         base_sig = rw.command_signature(base_cmd, base_refs, cfg_fam, fam_app)
         base_family = rw.family_key(base_cmd, base_refs, cfg_fam, fam_app)
+        base_base = rw.base_family_key(base_cmd, base_refs, cfg_fam, fam_app)
         base_payload = rw.payload_descriptor(base_cmd, app=fam_app)
         check("payload descriptor has frames/size/audio",
               base_payload.get("frames") == 158 and base_payload.get("width") == 1408
@@ -509,11 +512,12 @@ def main() -> int:
             base_sig,
             {"private_ws_peak": 100 * MIB, "commit_peak": 500 * MIB, "ws_peak": 150 * MIB,
              "shared_ws_peak": 50 * MIB, "samples": 5},
-            base_refs, "disk", family=base_family, payload=base_payload,
+            base_refs, "disk", family=base_family, base_family=base_base, payload=base_payload,
         )
         stored = rw._load_history().get(base_sig) or {}
         check("record_measurement stores family and payload",
-              stored.get("family") == base_family and stored.get("payload", {}).get("frames") == 158,
+              stored.get("family") == base_family and stored.get("base_family") == base_base
+              and stored.get("payload", {}).get("frames") == 158,
               repr(stored))
 
         alt_cmd = fam_cmd(guide_b, "1632x928", seed=22, out="b.mp4")
@@ -576,6 +580,101 @@ def main() -> int:
               int(st.get("history_current") or 0) == 1 and int(st.get("history_families") or 0) == 1
               and int(st.get("history_exact_only") or 0) == 0,
               repr({k: st.get(k) for k in ("history_current", "history_families", "history_exact_only")}))
+
+        # ---- one-pass <-> two-pass (latent-upscaler) stage-sibling reuse ----
+        stagedir = tmp / "stage"
+        stagedir.mkdir()
+        stageroot = tmp / "stage-ram"
+        stageroot.mkdir()
+        rw.HISTORY_FILE = stagedir / "history.json"
+        rw.STATE_FILE = stagedir / "state.json"
+        rw.ENRICHMENT_FILE = stagedir / "no-enrichment.json"
+        rw._HISTORY_CACHE = None
+        rw._STATE_CACHE = None
+        cfg_stage = dict(cfg_fam, ram_weights_mount_root=str(stageroot))
+        fam_app.cfg = cfg_stage
+
+        single_cmd = fam_cmd(guide_b, "1632x928", seed=101, out="s1.mp4", latent=False)
+        s_refs, _ = rw.collect_model_refs(single_cmd, cfg_stage, None, ROOT)
+        s_family = rw.family_key(single_cmd, s_refs, cfg_stage, fam_app)
+        s_base = rw.base_family_key(single_cmd, s_refs, cfg_stage, fam_app)
+        s_payload = rw.payload_descriptor(single_cmd, app=fam_app)
+        two_cmd = fam_cmd(guide_b, "1632x928", seed=102, out="s2.mp4", latent=True)
+        t_refs, _ = rw.collect_model_refs(two_cmd, cfg_stage, None, ROOT)
+        t_family = rw.family_key(two_cmd, t_refs, cfg_stage, fam_app)
+        t_base = rw.base_family_key(two_cmd, t_refs, cfg_stage, fam_app)
+        t_payload = rw.payload_descriptor(two_cmd, app=fam_app)
+        check("single-stage base family equals its family key",
+              s_base == s_family, f"{s_base[:12]} vs {s_family[:12]}")
+        check("two-stage adds a distinct family but the same base family",
+              t_family != s_family and t_base == s_family,
+              f"t={t_family[:12]} base={t_base[:12]} single={s_family[:12]}")
+        check("payload records one-pass vs two-pass and scale",
+              s_payload.get("stage2") is False and t_payload.get("stage2") is True
+              and s_payload.get("scale") == 1.0 and t_payload.get("scale") == 1.5,
+              repr((s_payload.get("stage2"), t_payload.get("stage2"),
+                    s_payload.get("scale"), t_payload.get("scale"))))
+        rw.record_measurement(
+            rw.command_signature(single_cmd, s_refs, cfg_stage, fam_app),
+            {"private_ws_peak": 100 * MIB, "commit_peak": 500 * MIB,
+             "ws_peak": 150 * MIB, "shared_ws_peak": 50 * MIB, "samples": 5},
+            s_refs, "disk", family=s_family, base_family=s_base, payload=s_payload,
+        )
+        sib = rw.choose_stage_sibling_baseline(rw._load_history(), t_base, t_payload)
+        expected_stage_peak = 100 * MIB + rw._STAGE2_MIN_EXTRA
+        check("two-stage sibling reuses a single-stage baseline with stage uplift",
+              bool(sib) and sib.get("baselines") == 1 and sib.get("stage_uplift") is True
+              and sib.get("stage_factor") == rw._STAGE2_UPLIFT
+              and sib.get("peak") == expected_stage_peak,
+              repr(sib))
+        prep_stage = rw.prepare_command(FakeTask(), list(two_cmd), ROOT, None, cfg_stage)
+        check("prepare loads RAM from a stage-sibling baseline without calibration",
+              bool(prep_stage.plan) and prep_stage.plan.mode == "both"
+              and (prep_stage.diag or {}).get("match") == "stage"
+              and "tela_ram_weights" in prep_stage.cmd[prep_stage.cmd.index("--checkpoint") + 1],
+              f"plan={getattr(prep_stage.plan, 'mode', None)} match={(prep_stage.diag or {}).get('match')} reason={prep_stage.reason}")
+        rw._release_state(rw._state_load(), cfg_stage)
+        rw._STATE_CACHE = None
+
+        check("two-stage uplift scales up with latent-upscaler scale",
+              rw._stage2_factor({"stage2": True, "scale": 1.5}, {"stage2": False, "scale": 1.0}) == rw._STAGE2_UPLIFT
+              and rw._stage2_factor({"stage2": True, "scale": 2.0}, {"stage2": False, "scale": 1.0}) > rw._STAGE2_UPLIFT
+              and rw._stage2_factor({"stage2": True, "scale": 1.5}, {"stage2": True, "scale": 1.5}) == 1.0)
+
+        # A two-stage baseline at a larger payload can cover a single-stage
+        # payload that is outside the single-stage baseline; the two-stage peak
+        # is then conservative and needs no stage uplift.
+        two_big = fam_cmd(guide_c, "1408x1056", seed=103, out="s3.mp4", latent=True)
+        tb_refs, _ = rw.collect_model_refs(two_big, cfg_stage, None, ROOT)
+        tb_family = rw.family_key(two_big, tb_refs, cfg_stage, fam_app)
+        tb_payload = rw.payload_descriptor(two_big, app=fam_app)
+        check("two-stage size/guide change keeps the two-stage family",
+              tb_family == t_family, f"{tb_family[:12]} vs {t_family[:12]}")
+        rw.record_measurement(
+            rw.command_signature(two_big, tb_refs, cfg_stage, fam_app),
+            {"private_ws_peak": 300 * MIB, "commit_peak": 700 * MIB,
+             "ws_peak": 350 * MIB, "shared_ws_peak": 60 * MIB, "samples": 5},
+            tb_refs, "disk", family=tb_family, base_family=s_base, payload=tb_payload,
+        )
+        single_big = fam_cmd(guide_a, "1408x1056", seed=104, out="s4.mp4", latent=False)
+        sb_refs, _ = rw.collect_model_refs(single_big, cfg_stage, None, ROOT)
+        sb_family = rw.family_key(single_big, sb_refs, cfg_stage, fam_app)
+        sb_payload = rw.payload_descriptor(single_big, app=fam_app)
+        sib_back = rw.choose_stage_sibling_baseline(rw._load_history(), s_base, sb_payload)
+        check("single-stage payload uses a covering two-stage sibling conservatively",
+              sb_family == s_family
+              and bool(sib_back) and sib_back.get("baselines") == 1
+              and sib_back.get("stage_uplift") is False
+              and sib_back.get("peak") == 300 * MIB,
+              repr(sib_back))
+        prep_back = rw.prepare_command(FakeTask(), list(single_big), ROOT, None, cfg_stage)
+        check("prepare loads RAM from a two-stage sibling for a single-stage run",
+              bool(prep_back.plan) and (prep_back.diag or {}).get("match") == "stage"
+              and prep_back.plan.measured_peak == 300 * MIB,
+              f"plan={getattr(prep_back.plan, 'mode', None)} match={(prep_back.diag or {}).get('match')} peak={getattr(prep_back.plan, 'measured_peak', None)}")
+        rw._release_state(rw._state_load(), cfg_stage)
+        rw._STATE_CACHE = None
+
         rw._APP = fake
 
         # Legacy baseline migration: re-key through a mapping file, merge, and

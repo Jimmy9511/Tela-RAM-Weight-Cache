@@ -1,10 +1,10 @@
 Non-GPU verification, run from a clean Tela-H3-Studio v0.5.1 tree after
 `installer\install.py --with-tests` (the install.ps1 wrapper invokes it):
 
-  scripts\ram-weights-selftest.py              58 PASS / 0 FAIL
+  scripts\ram-weights-selftest.py              67 PASS / 0 FAIL
   scripts\ram-weights-helper-selftest.py       2 PASS / 0 FAIL
   scripts\ram-weights-native-hook-selftest.py  10 PASS / 0 FAIL
-  scripts\ram-weights-panel-selftest.js         5 PASS / 0 FAIL  (node, fake DOM)
+  scripts\ram-weights-panel-selftest.js         6 PASS / 0 FAIL  (node, fake DOM)
 
 Installer pure-function tests (run from the release directory):
 
@@ -23,6 +23,20 @@ model family and reuses the family baseline without recalibration. No GPU is
 used by these tests.
 
 The panel test extracts the RAM panel JavaScript from the installed
-index.html, runs it against a minimal fake DOM, and checks five status cases:
+index.html, runs it against a minimal fake DOM, and checks six status cases:
 family RAM running, envelope-miss calibration, family gate-failure
-calibration, family RAM ok, and exact not-fit. It does not launch a browser.
+calibration, family RAM ok, stage-sibling RAM ok (v0.2.1), and exact not-fit.
+It does not launch a browser.
+
+v0.2.1 adds nine unit checks for one-pass/two-pass stage reuse: base_family,
+payload stage fields, sibling selection with the 1.8x / +2 GiB margin,
+prepare_command going straight to RAM, scale-based margin, and a covering
+two-pass baseline covering a single-stage payload conservatively.
+
+Real-history/state replay for the v0.2.1 fix (no new GPU run): copied the
+production history, removed the 47e9 two-pass entries (keeping only the 465f
+single-stage 5.23 GiB baseline), replayed the 03:12 two-pass command with the
+real V:\ working set and release/stage replaced by throwing sentinels:
+match=stage, estimated peak 9.41 GiB, plan both (25.17 + 9.41 + 6.0 =
+40.58 GiB <= 48.9 GiB available), no release/copy. The measured two-pass
+peak is 5.89 GiB, below the conservative estimate.

@@ -146,6 +146,29 @@ const cases = [
       && n.includes('本次沿用同模型族已校准包络'),
   },
   {
+    name: 'stage sibling ram ok labels',
+    status: {
+      ...base, busy: false,
+      last_decision: {
+        at: 1, mode: 'both', state: 'ram_ok', match: 'stage',
+        why: '沿用同权重族跨一采/二采基线 1 组（保守峰值 9.41 GiB；含二采安全余量 ×1.8）',
+        family: {
+          baselines: 1, peak: 9.41 * GIB, stage_uplift: true, stage_factor: 1.8,
+          envelope_summary: '141f · 0.11MP · 像素帧 16M · audio=generate',
+          current_summary: '141f · 0.11MP · 像素帧 16M · audio=generate · 二采×1.5',
+        },
+        memory: {
+          volume: 25.17 * GIB, peak: 9.41 * GIB, reserve: 6.0 * GIB,
+          required: 40.58 * GIB, available: 48.3 * GIB, available_after: 23.1 * GIB,
+          rejected: [],
+        },
+      },
+    },
+    check: (h, n) => h.includes('同权重族阶段复用 · RAM both（已生效）')
+      && h.includes('同权重族跨阶段复用（1 组') && h.includes('二采余量 ×1.8')
+      && n.includes('本次沿用同权重族跨一采/二采基线估算峰值'),
+  },
+  {
     name: 'exact not fit labels',
     status: {
       ...base, busy: false, working_set: noWs,

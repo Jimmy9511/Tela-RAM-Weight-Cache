@@ -7,13 +7,13 @@
 Repository: [Jimmy9511/Tela-RAM-Weight-Cache](https://github.com/Jimmy9511/Tela-RAM-Weight-Cache)
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4)
-![Status](https://img.shields.io/badge/status-v0.2.0%20preview-orange)
+![Status](https://img.shields.io/badge/status-v0.2.1%20preview-orange)
 ![License](https://img.shields.io/badge/license-Source--Available%20Community%20v1.0-lightgrey)
 ![OSFMount](https://img.shields.io/badge/OSFMount-not%20bundled-red)
 
-> **Summary:** On Windows, Tela RAM Weight Cache keeps selected tela DiT / text-encoder files in an OSFMount RAM volume and lets the official `tela render` CLI read them from RAM instead of the model disk **on later tasks within the same model family and payload envelope**.
+> **Summary:** On Windows, Tela RAM Weight Cache keeps selected tela DiT / text-encoder files in an OSFMount RAM volume and lets the official `tela render` CLI read them from RAM instead of the model disk **on later tasks within the same model family and payload envelope**. Toggling the second pass (`--latent-upscaler`) does not change the weight family; it reuses the same-weight family across stages.
 
-**Version:** 0.2.0 preview · 2026-12-16  
+**Version:** 0.2.1 preview · 2026-12-16  
 **Tested with:** Tela-H3-Studio v0.5.1, tela v0.5.21 (official cu134), OSFMount 3.3.1000, Windows 10 22H2, 64 GB host RAM, RTX 4080 16 GB (v0.1.0 measurements used Studio v0.4.15).  
 **Not a standalone CLI:** this release is a Studio add-on plus a small management CLI. It patches Studio so that **Studio's** fresh `tela render` children use the RAM paths; it does not intercept an unrelated manual `tela render` invocation.  
 **OSFMount is not distributed with this project.** See [Compliance first](#compliance-first-do-not-bundle-osfmount) before installing.  
@@ -126,7 +126,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -StudioRoot "<your path>"
 
 Uninstall OSFMount separately if you no longer need it. The Studio installer removes its hooks, UI and module and keeps the helper scripts so the helper uninstaller remains available. `install.py --uninstall` reports if it cannot exactly remove an injected block.
 
-**Studio updates.** Studio upgrades replace `app.py`, `index.html` and possibly scripts. Re-run `install.ps1` after an upgrade and re-check the compatibility of the target Studio version. v0.2.0 is tested with Studio v0.5.1; v0.4.15 is not part of this validation round.
+**Studio updates.** Studio upgrades replace `app.py`, `index.html` and possibly scripts. Re-run `install.ps1` after an upgrade and re-check the compatibility of the target Studio version. v0.2.1 is tested with Studio v0.5.1; v0.4.15 is not part of this validation round.
 
 ### Usage and tunable parameters
 
@@ -139,11 +139,13 @@ Uninstall OSFMount separately if you no longer need it. The Studio installer rem
 3. Leave **RAM disk folder / 内存盘目录** empty to use the managed OSFMount helper. Enter an existing RAM-disk root to use a pre-mounted volume instead; the add-on will not mount or unmount that external volume.
 4. **Reserve memory / 保留内存** `0` means automatic: 12.5% of total host RAM, minimum 4 GiB. A nonzero value is clamped to at least 4 GiB.
 5. Press **Save options / 保存选项**, then **Enable / 启用**.
-6. Run generations. **The first task for a new model family runs from disk and records a baseline plus its payload envelope**. Later tasks in the same family and envelope can mount/use RAM. Changing the source video's size/frames/audio mode does not by itself trigger recalibration; a clearly larger payload calibrates once.
-7. The panel shows the mode, provider, host RAM, baseline count (model families / exact-only), last measured private WS/commit/shared peaks plus payload, the working set and `V:\`-style mount root, copied files, baseline match (family reuse / exact hit / not covered / current payload) and the last decision.
+6. Run generations. **The first task for a new model family runs from disk and records a baseline plus its payload envelope**. Later tasks in the same family and envelope can mount/use RAM. Changing the source video's size/frames/audio mode does not by itself trigger recalibration; a clearly larger payload calibrates once. Toggling the second pass (`--latent-upscaler`) does not change the model family: a same-stage baseline is preferred; with only a single-stage baseline the planner applies a conservative two-stage safety margin and still tries the RAM route.
+7. The panel shows the mode, provider, host RAM, baseline count (model families / exact-only), last measured private WS/commit/shared peaks plus payload, the working set and `V:\`-style mount root, copied files, baseline match (family reuse / same-weight stage reuse / exact hit / not covered / current payload) and the last decision.
 8. **Unload working set / 卸载工作集** or **Disable / 关闭** releases the RAM volume. Studio exit and dead-PID startup cleanup also release it.
 
 **Loaded working-set reuse:** if the current working set is already mounted and its files match the candidate, the planner reuses it without charging the volume again. It may shrink the effective reserve by at most 1 GiB (never below 4 GiB) so a small post-task host-memory shift does not downgrade the plan to TE or force an unmount/recopy. On the test machine `ram_weights_reserve_gb` was set to 6.0 (auto would be 8 GiB) because about 46.8 GiB was free after the task; the default remains `0` = 12.5%, minimum 4 GiB.
+
+**One-pass / two-pass stage switching (v0.2.1):** adding or removing the second pass only adds `--latent-upscaler`; checkpoint, TE, LoRA and quantisation are unchanged, so it is not treated as a weight-family switch. The planner uses `base_family` to find one-pass/two-pass baselines for the same weight family: a covering two-pass baseline is preferred for a two-pass run; if only a single-stage baseline covers it, the planner estimates with a conservative two-stage safety margin (peak ×1.8 and at least +2 GiB, increased further when `scale>1.5`) and still tries RAM. A single-stage run covered only by a two-pass baseline reuses the two-pass peak (conservative, no uplift). Only when the estimate still fails the RAM/commit gate does it fall back to one disk calibration; the result is recorded as its own baseline so later same-config/same-stage runs hit directly. Old two-pass baselines have no `base_family`; a reverse switch to a new single-stage payload may calibrate once, and a successful re-run of that two-pass configuration backfills the field.
 
 The panel strings are Chinese because the target Studio deployment is Chinese; the English and Chinese release docs describe the same controls.
 
@@ -265,6 +267,13 @@ The timing data is not a controlled benchmark: the GPU was not idle, and the run
 
 ### Local measurements
 
+**v0.2.1 (2026-12-16, Studio v0.5.1) — one-pass/two-pass stage-switch fix**
+
+- **Symptom:** a single-stage run (`latent_upscaler=off`, INT4 ref2va + Pika, 512×224 / 141f, `audio=generate`) calibrated on disk at 02:57 (5.15 GiB) and then loaded RAM at 02:59 (5.23 GiB); enabling the second pass at 03:05 (`lms_v01`, refine, ×1.5) was treated as a new family, released `V:` and calibrated from disk; after the 03:07 recalibration recorded 5.89 GiB, RAM resumed.
+- **Diagnosis:** the two commands differ only by `--latent-upscaler h3_upscaler_lms_v0.1.safetensors:denoise=0.45:x1.5`; the two-stage family `47e9c9e2…` minus that option hashes to `5664f856…`, identical to the single-stage baseline `465f3656…`. Studio did not switch weights. The two-stage peak is genuinely higher (5.23→5.89 GiB on the same payload, about 1.13×; earlier 1.5 MP full-length runs were 8.49 GiB single-stage vs 13–14 GiB two-stage, about 1.3–1.4×), so the stage cannot simply be merged without a safety margin.
+- **Fix:** added `base_family` and same-weight stage-sibling matching. With only a covering single-stage baseline, a two-pass run uses the conservative margin (peak ×1.8 and at least +2 GiB; further scaled when `scale>1.5`) and goes straight to RAM instead of releasing the working set or calibrating; a two-pass baseline is preferred. Logs/panel add `match=stage` and “same-weight stage reuse / two-stage margin ×1.8”. A real-history/state replay (single-stage 5.23 GiB baseline only, two-stage entries removed, the real `V:` working set, release/stage calls replaced by throwing sentinels) produced `match=stage`, estimated peak 9.41 GiB, 25.17 volume + 9.41 peak + 6.0 reserve = 40.58 GiB ≤ 48.9 GiB available, `plan both`, and no release/copy.
+- **Scope:** v0.2.1 did not add a full-length GPU run; evidence is the non-GPU suite above plus this real-history/state replay. The measured two-stage peak (5.89 GiB) is below the conservative estimate (9.41 GiB).
+
 **v0.2.0 (2026-12-16, Studio v0.5.1) — same-family envelope reuse**
 
 - **Full-length swap:** INT4 ref2va DiT + INT4/w4a8 TE + Pika LoRA + Latent 3d_conv refine, 141 frames / 1632×928, `audio forced`. It shares a model family with the already-calibrated soyo04 (158 frames / 1408×1056 / forced, 14.30 GiB peak) and has a smaller payload (235M → 214M pixel-frames), so it **did not recalibrate** and reused the 14.30 GiB family baseline.
@@ -315,11 +324,11 @@ Non-GPU verification from a clean Studio v0.5.1 tree after the installer:
 
 | Test | Result |
 |---|---:|
-| `ram-weights-selftest.py` | 58 PASS / 0 FAIL |
+| `ram-weights-selftest.py` | 67 PASS / 0 FAIL |
 | `ram-weights-helper-selftest.py` | 2 PASS / 0 FAIL |
 | `ram-weights-native-hook-selftest.py` | 10 PASS / 0 FAIL |
-| `ram-weights-panel-selftest.js` (`node`) | 5 PASS / 0 FAIL |
-| `test_installer.py` | 4 tests passed |
+| `ram-weights-panel-selftest.js` (`node`) | 6 PASS / 0 FAIL |
+| `test_installer.py` | 6 tests passed |
 
 `-Uninstall` was verified as well: after removing hooks, panel, module and installed tests, `studio/app.py` and `studio/static/index.html` are byte-identical to the clean v0.5.1 files.
 
@@ -332,6 +341,7 @@ Non-GPU verification from a clean Studio v0.5.1 tree after the installer:
 - **No standalone launcher.** There is no `tela-ram` wrapper; only the Studio add-on and management CLI.
 - **No "This PC" screenshot.** The drive is observed through the helper log and the panel; only a RAM-panel screenshot is included.
 - **No controlled A/B against tela's native warm serve.** This release validates only the disk and RAM paths.
+- **No new full-length GPU run for v0.2.1.** Stage-sibling reuse is covered by the non-GPU suite and the real-history/state replay; the measured two-stage peak comes from the 03:07 5.89 GiB calibration record.
 - **No other GPU/host versions.** Only the machine table above was tested; other GPUs, Studio versions and Windows builds may need different calibration or anchors.
 - **No multi-Studio sharing test.**
 - **No automated GitHub CI yet.**
@@ -342,7 +352,7 @@ Non-GPU verification from a clean Studio v0.5.1 tree after the installer:
 - **Not a replacement for a resident service.** This add-on targets repeated disk I/O for fresh `tela render` processes; tela's native warm serve may be faster in the hot path. It does not modify or replace tela's native warm serve.
 - **First use is slower.** The first task for a new model family, or a clearly larger payload outside the envelope, calibrates from disk. The first use of a healthy plan also copies the selected files once (25.17 GiB, about 49 s on this machine). Reuse is where the benefit appears.
 - **Only explicit paths are rewritten.** `--preset`, indirect model references, LoRA, VAE, tokenizer, references and output paths stay on their original locations. If a task's weights are reached through a preset, this add-on leaves them on disk.
-- **Family-key and envelope boundaries.** Changing the model, quantisation, LoRA, latent-upscaler scale, SeedVR2, refmod, cuda-graph or VRAM budget starts a new family and requires calibration. Within a family, changing source media, aspect ratio, frames or reference images works while inside the envelope (frames/pixel-frames >5% or reference pixels >10% triggers the uplift/recalibration rule; different-audio-only coverage adds 1 GiB). Prompts, negative prompts, seeds, output paths and per-run scratch files are ignored.
+- **Family-key and envelope boundaries.** Changing the model, quantisation, LoRA, SeedVR2, refmod, cuda-graph or VRAM budget starts a new family and requires calibration. Within a family, changing source media, aspect ratio, frames or reference images works while inside the envelope (frames/pixel-frames >5% or reference pixels >10% triggers the uplift/recalibration rule; different-audio-only coverage adds 1 GiB). Prompts, negative prompts, seeds, output paths and per-run scratch files are ignored. One-pass/two-pass switching now reuses the same-weight stage sibling: the two-stage margin is a heuristic (×1.8 / at least +2 GiB) that deliberately over-estimates, and it still calibrates if the gate fails. Old two-pass baselines have no `base_family`, so a reverse switch to a new single-stage payload may calibrate once; a successful re-run of that two-pass configuration backfills it.
 - **Quantized-cache nuance.** For `text=int4`/nvfp4 configurations with an existing generated `TELA_CACHE` quantization cache, the TE may be marked not worth staging because the generated cache, not the source file, is what is read.
 - **Calibration and model-sharing assumptions.** A single active Studio writer is assumed; no cross-Studio working-set sharing. The calibration measures process peaks and does not attribute every WDDM/GPU shared host allocation; the reserve is the safety margin.
 - **OSFMount is an external dependency.** It requires admin installation and a scheduled task. The helper is a privileged service, albeit loopback/authenticated and fixed-label-only. The add-on does not work on non-Windows.
@@ -352,7 +362,7 @@ Non-GPU verification from a clean Studio v0.5.1 tree after the installer:
 - **No `--force` safety bypass.** If the config is over the health line, the task falls back to disk. Users who want to trade safety margin for a tighter fit must change the documented reserve, not bypass the guard.
 - **Studio upgrades overwrite patches.** Re-run the installer after a Studio update; version anchors may change.
 - **OSFMount redistribution is not cleared.** The add-on intentionally does not include it. Bundling would require written permission from PassMark.
-- **Preview status.** v0.2.0 has only been exercised on the machine above with Studio v0.5.1; v0.4.15 was not re-tested in this round.
+- **Preview status.** v0.2.1 has only been exercised on the machine above with Studio v0.5.1; v0.4.15 was not re-tested in this round.
 
 ### Code provenance (agent)
 

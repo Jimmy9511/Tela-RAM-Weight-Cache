@@ -1,4 +1,4 @@
-# Tela RAM Weight Cache v0.2.0 — 2026-12-16
+# Tela RAM Weight Cache v0.2.1 — 2026-12-16
 
 [中文](#中文) · [English](#english)
 
@@ -8,8 +8,9 @@
 
 ### 本版重点
 
-v0.2.0 修复了“换一段源视频就得重新校准、RAM 缓存看起来一直没生效”的问题，并把目标 Studio 升级到 **v0.5.1**。
+v0.2.1 修复了“一采切一采+二采时 RAM 缓存中断一次、要重跑一次认峰值”的问题：**加/减二采（`--latent-upscaler`）不再被当作切换权重**。v0.2.0 的同模型族/负载包络复用、Studio v0.5.1 安装器等改动仍全部包含在本版中。
 
+- **一采/二采阶段同权重族复用（v0.2.1 新）。** 核对命令确认一采与二采只差 `--latent-upscaler`，checkpoint/TE/LoRA/量化完全相同；v0.2.0 的族键却把该项算进模型族，导致换阶段=换族=释放 `V:` 并磁盘校准。v0.2.1 新增 `base_family` 与同权重族阶段兄弟匹配：二采当前有覆盖的二采基线就直接用；只有一采基线时按保守的二采安全余量（峰值 ×1.8 且至少 +2 GiB，`scale>1.5` 再放大）直接尝试装载；一采当前用二采基线时直接沿用偏保守峰值。只有估算后仍未通过内存/Commit 门控才回退校准；本次结果会记录为独立基线，之后同配置/同阶段直接命中。旧二采基线会在下次精确命中时补写 `base_family`。日志/面板新增 `match=stage`、“同权重族阶段复用”与“二采余量 ×1.8”。
 - **同模型族 + 负载包络复用。** 新增模型族键（运行时 + 模型/量化/LoRA/管线参数；`--ref`、`--size`、`--frames`、`--duration`、`--audio` 以及 `--steps`/`--sampler`/`--knots`/`--shift` 不参与）和负载描述（帧数、像素帧、参考图像素、Latent 放大倍率、音频模式）。同族负载在包络内（帧/像素帧 ≤ 基线×1.05、参考图像素 ≤ 基线×1.10，超出部分按峰值×1.5 加安全量；仅跨音频模式可用时 +1 GiB）直接沿用该族最大实测峰值；明显更大的负载才需再磁盘校准一次。
 - **精确签名 v2。** 继续忽略提示词、负面提示词、随机种子、输出路径和每次生成的临时文件（换人 guide、inpaint 补齐、故事板 JSON、stage2_tmp 等）；即使源视频尺寸/帧数/音频模式变化，只要同族包络覆盖就能复用。
 - **已装载工作集复用容差。** 当前工作集已挂载且文件与候选一致时，允许有效保留量比配置低最多 1 GiB（不低于 4 GiB）直接复用，避免任务结束后宿主内存波动导致降级为 TE 或卸载重拷；面板内存账同步修正。
@@ -53,13 +54,18 @@ powershell -ExecutionPolicy Bypass -File "<your path>\scripts\install-ram-weight
 
 | 测试 | 结果 |
 |---|---:|
-| `ram-weights-selftest.py` | 58 PASS / 0 FAIL |
+| `ram-weights-selftest.py` | 67 PASS / 0 FAIL |
 | `ram-weights-helper-selftest.py` | 2 PASS / 0 FAIL |
 | `ram-weights-native-hook-selftest.py` | 10 PASS / 0 FAIL |
-| `ram-weights-panel-selftest.js`（`node`） | 5 PASS / 0 FAIL |
+| `ram-weights-panel-selftest.js`（`node`） | 6 PASS / 0 FAIL |
 | `test_installer.py` | 6 tests passed |
 
 `-Uninstall` 验证：移除后 `studio/app.py` 与 `studio/static/index.html` 与干净 v0.5.1 逐字节一致。
+
+真实历史/状态重放（v0.2.1，无新增 GPU 运行）：
+
+- 现场低分辨率实测：一采（0.1MP/141f）02:57 校准 5.15 GiB → 02:59 RAM 5.23 GiB；03:05 开二采后释放并校准，03:07 记录 5.89 GiB，之后恢复 RAM。
+- 复制真实 history 并删掉 47e9 二采条目（只保留 465f 一采 5.23 GiB），用 03:12 二采命令 + 真实当前 `V:` 工作集，释放/暂存替换为哨兵：`match=stage`、保守峰值 9.41 GiB、卷 25.17 + 峰值 9.41 + 保留 6.0 = 40.58 GiB ≤ 可用 48.9 GiB、`plan both`、未释放/未重拷；实际二采 5.89 GiB 低于保守估计。
 
 真实 GPU（RTX 4080，Studio v0.5.1，生产配置）：
 
@@ -70,8 +76,9 @@ powershell -ExecutionPolicy Bypass -File "<your path>\scripts\install-ram-weight
 ### 已知限制 / 未完成项
 
 - 预览版，只在上述机器与 Studio v0.5.1 上验证；v0.4.15 未复测。
+- v0.2.1 未新增全长 GPU 运行；一采/二采阶段复用由非 GPU 测试与真实历史/状态重放验证。旧二采基线缺 `base_family`，反向“二采→一采新模式”首次可能校准一次，该二采配置再跑一次即补写。
 - 首次装载仍会复制选中文件（本次 25.17 GiB 约 49 秒）；新模型族或明显超出包络的负载首次仍要磁盘校准。
-- 更改模型、量化、LoRA、Latent 放大倍率、SeedVR2、refmod、cuda-graph、VRAM 预算会换族并需要重新校准。
+- 更改模型、量化、LoRA、SeedVR2、refmod、cuda-graph、VRAM 预算会换族并需要重新校准；一采/二采切换与 Latent 倍率变化按同权重族阶段复用（二采安全余量是启发式：×1.8 / 至少 +2 GiB，宁可高估，仍不过门控则校准）。
 - 本插件不替代 tela 原生 warm serve；没有独立 `tela-ram` 启动器；`--preset`/间接引用仍从磁盘读取。
 - 尚未做物理磁盘计数器 A/B、固定随机种子逐帧一致性、强制页面文件压力测试。
 - OSFMount 是需要管理员安装的外部依赖，本发布不重分发它。
@@ -84,8 +91,9 @@ powershell -ExecutionPolicy Bypass -File "<your path>\scripts\install-ram-weight
 
 ### Highlights
 
-v0.2.0 fixes the “every new source clip triggers another calibration / the RAM cache never seems to engage” problem and moves the tested target to **Studio v0.5.1**.
+v0.2.1 fixes the “switching from one pass to one-pass + two-pass interrupts the RAM cache once and needs a calibration rerun” problem: **adding/removing the second pass (`--latent-upscaler`) is no longer treated as a weight-family switch**. All v0.2.0 changes (model-family/payload-envelope reuse, Studio v0.5.1 installer, etc.) remain included.
 
+- **One-pass/two-pass context: same-weight stage reuse (new in v0.2.1).** Command comparison shows the one-pass and two-pass invocations differ only by `--latent-upscaler`; checkpoint/TE/LoRA/quantisation are identical, yet the v0.2.0 family key included that option, so toggling the stage released `V:` and calibrated from disk. v0.2.1 adds `base_family` and same-weight stage-sibling matching: for a two-pass run a covering two-pass baseline is preferred; with only a single-stage baseline it estimates with a conservative two-stage safety margin (peak ×1.8 and at least +2 GiB, further scaled when `scale>1.5`) and still tries RAM; a single-stage run covered only by a two-pass baseline reuses the conservative two-pass peak. It calibrates only when the estimate still fails the RAM/commit gate; the result is recorded as its own baseline, so later same-config/same-stage runs hit directly. Old two-pass baselines get `base_family` backfilled on their next exact hit. Logs/panel add `match=stage`, “same-weight stage reuse” and “two-stage margin ×1.8”.
 - **Model-family + payload-envelope reuse.** A family key (runtime + model/quantisation/LoRA/pipeline; `--ref`, `--size`, `--frames`, `--duration`, `--audio` and `--steps`/`--sampler`/`--knots`/`--shift` do not participate) and a payload descriptor (frames, pixel-frames, reference pixels, latent-upscaler scale, audio mode) are added. A same-family payload inside the envelope (frames/pixel-frames ≤ baseline ×1.05, reference pixels ≤ ×1.10, with a 1.5× peak uplift for any excess; +1 GiB when only a different-audio baseline covers it) reuses the family's maximum measured peak. A clearly larger payload still calibrates from disk once.
 - **Exact signature v2.** Prompts, negative prompts, seeds, output paths and per-run scratch files (swap guide, inpaint padding, storyboard JSON, stage2_tmp, etc.) remain ignored; changing the source video's size/frames/audio mode can still reuse a covering same-family baseline.
 - **Loaded working-set reuse tolerance.** When the set is already mounted and matches the candidate, the effective reserve may shrink by at most 1 GiB (never below 4 GiB), avoiding a downgrade to TE or an unmount/recopy after a small post-task host-memory shift; the panel memory ledger is updated accordingly.
@@ -129,13 +137,18 @@ Non-GPU (after installing into a clean Studio v0.5.1 tree):
 
 | Test | Result |
 |---|---:|
-| `ram-weights-selftest.py` | 58 PASS / 0 FAIL |
+| `ram-weights-selftest.py` | 67 PASS / 0 FAIL |
 | `ram-weights-helper-selftest.py` | 2 PASS / 0 FAIL |
 | `ram-weights-native-hook-selftest.py` | 10 PASS / 0 FAIL |
-| `ram-weights-panel-selftest.js` (`node`) | 5 PASS / 0 FAIL |
+| `ram-weights-panel-selftest.js` (`node`) | 6 PASS / 0 FAIL |
 | `test_installer.py` | 6 tests passed |
 
 `-Uninstall` leaves `studio/app.py` and `studio/static/index.html` byte-identical to the clean v0.5.1 files.
+
+Real-history/state replay (v0.2.1; no new GPU run):
+
+- Observed low-resolution run: single-stage (0.1 MP/141f) calibrated at 02:57 (5.15 GiB) and loaded RAM at 02:59 (5.23 GiB); enabling the second pass at 03:05 released `V:` and calibrated; the 03:07 recalibration recorded 5.89 GiB, then RAM resumed.
+- Copied the real history and removed the 47e9 two-pass entries (keeping only the 465f single-stage 5.23 GiB baseline); replayed the 03:12 two-pass command with the real current `V:` working set and release/stage calls replaced by throwing sentinels: `match=stage`, estimated peak 9.41 GiB, 25.17 volume + 9.41 peak + 6.0 reserve = 40.58 GiB ≤ 48.9 GiB available, `plan both`, no release/copy. Actual two-pass peak 5.89 GiB is below the conservative estimate.
 
 Real GPU (RTX 4080, Studio v0.5.1, production configuration):
 
@@ -146,8 +159,9 @@ Real GPU (RTX 4080, Studio v0.5.1, production configuration):
 ### Known limitations / unfinished
 
 - Preview release; exercised only on the machine above with Studio v0.5.1 (v0.4.15 not re-tested).
+- v0.2.1 did not add a full-length GPU run; stage-sibling reuse is covered by the non-GPU suite and real-history/state replay. Old two-pass baselines lack `base_family`; a reverse switch to a new single-stage payload may calibrate once, and a successful re-run of that two-pass configuration backfills it.
 - First staging still copies the selected files (about 49 s for 25.17 GiB here); a new model family or a clearly larger payload still calibrates from disk first.
-- Changing the model, quantisation, LoRA, latent-upscaler scale, SeedVR2, refmod, cuda-graph or VRAM budget starts a new family and needs calibration.
+- Changing the model, quantisation, LoRA, SeedVR2, refmod, cuda-graph or VRAM budget starts a new family and needs calibration. One-pass/two-pass switching and latent-scale changes now reuse the same-weight stage sibling (the two-stage margin is a heuristic: ×1.8 / at least +2 GiB, deliberately over-estimating; it still calibrates if the gate fails).
 - This add-on does not replace tela's native warm serve; there is no standalone `tela-ram` launcher; `--preset`/indirect model references still run from disk.
 - No physical-disk counter A/B, fixed-seed frame equality or forced-paging test yet.
 - OSFMount is an external dependency requiring administrator installation; it is not redistributed here.

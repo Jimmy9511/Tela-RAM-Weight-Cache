@@ -711,6 +711,15 @@ _FAMILY_PIXELS_TOLERANCE = 1.05
 _FAMILY_REF_PIXELS_TOLERANCE = 1.10
 _FAMILY_AUDIO_UPLIFT = 1 * _GIB
 _FAMILY_EXCESS_UPLIFT = 1.5
+# Adding/removing tela's second (latent-upscaler) pass does not change the
+# checkpoint / TE / LoRA working set, but it raises the measured host peak
+# (observed 1.13x on a 0.1 MP short clip and roughly 1.3-1.4x on 1.5 MP
+# workloads).  When only a single-stage baseline is available for a two-stage
+# run, use a deliberately conservative uplift; a real two-stage baseline is
+# always preferred when present, and a too-tight health line still falls back
+# to disk calibration.
+_STAGE2_UPLIFT = 1.8
+_STAGE2_MIN_EXTRA = 2 * _GIB
 # A workspace that is already mounted does not need to be re-charged (or
 # unmounted/re-copied) just because host memory moved by a few hundred MiB after
 # staging.  Reusing it may give up at most this much of the configured reserve,
@@ -1144,6 +1153,40 @@ def family_key(
     return hashlib.sha256(raw).hexdigest()
 
 
+def _strip_latent_upscaler(cmd: list[str]) -> list[str]:
+    """Return argv with tela's optional second-stage flag removed."""
+    out: list[str] = []
+    i = 0
+    while i < len(cmd):
+        tok = str(cmd[i])
+        if tok == "--latent-upscaler":
+            i += 2
+            continue
+        if tok.startswith("--latent-upscaler="):
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def base_family_key(
+    cmd: list[str],
+    refs: list[dict[str, Any]],
+    cfg: dict[str, Any],
+    app: Any,
+) -> str:
+    """Family key with the one-pass / two-pass switch removed.
+
+    A single-stage command has ``base_family == family``.  A two-stage command
+    gets the same base key as its single-stage sibling, which lets the planner
+    reuse the existing working set and a conservative peak estimate when only
+    the other stage's baseline exists (instead of treating the stage toggle as
+    a model-weight switch and forcing a disk calibration).
+    """
+    return family_key(_strip_latent_upscaler(cmd), refs, cfg, app)
+
+
 def payload_descriptor(
     cmd: list[str],
     app: Any = None,
@@ -1232,9 +1275,15 @@ def payload_descriptor(
             if image_dims is None:
                 image_dims = (w, h)
 
+    latent_spec = ""
+    stage2 = False
+    latent_values = [str(v) for _flag, v in _iter_flag_values(cmd, {"--latent-upscaler"})]
+    if latent_values:
+        latent_spec = latent_values[-1].strip().strip('"')
+        stage2 = bool(latent_spec and latent_spec.lower() not in ("off", "none", "false", "0"))
     scale = 1.0
-    for _flag, value in _iter_flag_values(cmd, {"--latent-upscaler"}):
-        m = re.search(r"(?::|^)x(\d+(?:\.\d+)?)", str(value or ""))
+    if stage2:
+        m = re.search(r"(?::|^)x(\d+(?:\.\d+)?)", latent_spec)
         if m:
             try:
                 scale = max(1.0, float(m.group(1)))
@@ -1272,8 +1321,32 @@ def payload_descriptor(
         "scale": round(scale, 4),
         "scaled_pixel_frames": int(round(pixel_frames * scale * scale)),
         "audio": audio_mode,
+        "stage2": bool(stage2),
+        "latent_spec": latent_spec,
         "complete": bool(complete),
     }
+
+
+def _payload_stage2(payload: Any) -> bool:
+    """Whether this payload includes tela's second (latent-upscaler) pass."""
+    if not isinstance(payload, dict):
+        return False
+    explicit = payload.get("stage2")
+    if isinstance(explicit, bool):
+        return explicit
+    try:
+        return float(payload.get("scale") or 1.0) > 1.0001
+    except (TypeError, ValueError):
+        return False
+
+
+def _payload_scale(payload: Any) -> float:
+    if not isinstance(payload, dict):
+        return 1.0
+    try:
+        return max(1.0, float(payload.get("scale") or 1.0))
+    except (TypeError, ValueError):
+        return 1.0
 
 
 def _payload_summary(payload: Any) -> str:
@@ -1296,6 +1369,8 @@ def _payload_summary(payload: Any) -> str:
     audio = str(payload.get("audio") or "")
     if audio:
         parts.append(f"audio={audio}")
+    if _payload_stage2(payload):
+        parts.append(f"二采×{_payload_scale(payload):g}")
     return " · ".join(parts)
 
 
@@ -1323,6 +1398,7 @@ def _payload_envelope(payloads: list[dict[str, Any]]) -> dict[str, Any]:
         except (TypeError, ValueError):
             pass
     env["scale"] = max(scales) if scales else 0.0
+    env["stage2"] = any(_payload_stage2(p) for p in valid)
     return env
 
 
@@ -1369,6 +1445,27 @@ def _payload_excess(current: Any, baseline: Any) -> float | None:
     return excess
 
 
+def _stage2_factor(current: Any, baseline: Any) -> float:
+    """Uplift when only a single-stage (or smaller-scale) baseline covers a two-stage run.
+
+    Two-stage adds a latent-upscaler pass at ``scale`` (default 1.5x) and reuses
+    the same DiT; measured overhead is 1.13x on a 0.1 MP clip and around
+    1.3-1.4x on 1.5 MP workloads.  Use a conservative 1.8x (minimum +2 GiB) so
+    the stage toggle does not force a disk recalibration; a real two-stage
+    baseline is preferred and selected first when one exists.
+    """
+    if not _payload_stage2(current):
+        return 1.0
+    cs = _payload_scale(current)
+    bs = _payload_scale(baseline)
+    if _payload_stage2(baseline) and cs <= bs * _FAMILY_PIXELS_TOLERANCE:
+        return 1.0
+    factor = _STAGE2_UPLIFT
+    if cs > 1.5:
+        factor *= (cs / 1.5) ** 2
+    return factor
+
+
 def _family_baselines(
     history: dict[str, Any],
     family: str,
@@ -1389,23 +1486,51 @@ def _family_baselines(
     return out
 
 
-def choose_family_baseline(
+def _stage_sibling_baselines(
     history: dict[str, Any],
-    family: str,
-    payload: dict[str, Any],
+    base_family: str,
     *,
     exclude_sig: str = "",
-) -> dict[str, Any] | None:
-    """Pick a conservative peak from same-family baselines that cover this payload.
+) -> list[tuple[str, dict[str, Any]]]:
+    """Baselines for the same checkpoint/TE/LoRA/pipeline with one/two-pass folded.
 
-    Baselines with the same audio mode are preferred.  When only a different
-    audio mode covers the payload, a 1 GiB uplift is applied.  Any payload
-    excess inside the tolerance adds a proportional uplift; the worst adjusted
-    estimate among the selected baselines is used.
+    New entries store ``base_family`` explicitly.  Older single-stage entries
+    (recorded before this field existed) have ``family == base_family`` because
+    their command has no ``--latent-upscaler``; they are matched through the
+    ``family`` comparison, so the single-stage -> two-stage switch works without
+    a migration.
     """
-    candidates = _family_baselines(history, family, exclude_sig=exclude_sig)
+    if not base_family:
+        return []
+    out: list[tuple[str, dict[str, Any]]] = []
+    for sig, entry in history.items():
+        if sig == exclude_sig or not isinstance(entry, dict):
+            continue
+        if int(entry.get("signature_version") or 0) < SIGNATURE_VERSION:
+            continue
+        if str(entry.get("family") or "") == base_family or str(entry.get("base_family") or "") == base_family:
+            out.append((sig, entry))
+    return out
+
+
+def _select_baselines(
+    candidates: list[tuple[str, dict[str, Any]]],
+    payload: dict[str, Any],
+    *,
+    allow_stage_uplift: bool = False,
+) -> dict[str, Any] | None:
+    """Pick a conservative peak from covering baselines.
+
+    Same-audio baselines are preferred; audio mismatch adds 1 GiB.  Payload
+    excess inside the 5%/10% tolerance adds a 1.5x proportional uplift.  For
+    stage-sibling matching, a same-stage baseline is preferred; if only a
+    single-stage baseline covers a two-stage run, the stage uplift is applied.
+    The worst adjusted estimate among the selected baselines is used.
+    """
     if not candidates or not isinstance(payload, dict):
         return None
+    current_stage = _payload_stage2(payload)
+    current_scale = _payload_scale(payload)
     estimates: list[dict[str, Any]] = []
     for sig, entry in candidates:
         base_payload = entry.get("payload")
@@ -1418,24 +1543,47 @@ def choose_family_baseline(
             continue
         uplift_peak = int(math.ceil(peak * excess * _FAMILY_EXCESS_UPLIFT)) if excess > 0 else 0
         uplift_commit = int(math.ceil(commit_peak * excess * _FAMILY_EXCESS_UPLIFT)) if excess > 0 and commit_peak > 0 else 0
+        adj_peak = peak + uplift_peak
+        adj_commit = commit_peak + uplift_commit
+        base_stage = _payload_stage2(base_payload)
+        base_scale = _payload_scale(base_payload)
+        stage_factor = _stage2_factor(payload, base_payload) if allow_stage_uplift else 1.0
+        if stage_factor > 1.0:
+            adj_peak = max(int(math.ceil(adj_peak * stage_factor)), adj_peak + _STAGE2_MIN_EXTRA)
+            if adj_commit > 0:
+                adj_commit = max(int(math.ceil(adj_commit * stage_factor)), adj_commit + _STAGE2_MIN_EXTRA)
         current_audio = str(payload.get("audio") or "")
         base_audio = str((base_payload or {}).get("audio") or "") if isinstance(base_payload, dict) else ""
         audio_diff = bool(current_audio and base_audio and current_audio != base_audio)
         estimates.append({
             "signature": sig,
-            "peak": peak + uplift_peak,
-            "commit_peak": commit_peak + uplift_commit,
+            "peak": adj_peak,
+            "commit_peak": adj_commit,
             "base_peak": peak,
             "base_commit_peak": commit_peak,
             "payload_excess": round(excess, 4),
             "audio_diff": audio_diff,
             "base_payload": base_payload,
+            "base_stage2": base_stage,
+            "base_scale": base_scale,
+            "stage_factor": round(stage_factor, 4),
             "note": entry.get("note") or "",
         })
     if not estimates:
         return None
-    same_audio = [x for x in estimates if not x["audio_diff"]]
-    chosen = same_audio if same_audio else estimates
+    stage_pool = estimates
+    if allow_stage_uplift:
+        if current_stage:
+            same_stage = [
+                x for x in estimates
+                if x["base_stage2"] and current_scale <= x["base_scale"] * _FAMILY_PIXELS_TOLERANCE
+            ]
+        else:
+            same_stage = [x for x in estimates if not x["base_stage2"]]
+        if same_stage:
+            stage_pool = same_stage
+    same_audio = [x for x in stage_pool if not x["audio_diff"]]
+    chosen = same_audio if same_audio else stage_pool
     audio_uplift = 0 if same_audio else _FAMILY_AUDIO_UPLIFT
     if audio_uplift:
         for item in chosen:
@@ -1444,7 +1592,6 @@ def choose_family_baseline(
     best = max(chosen, key=lambda x: (x["peak"], x["commit_peak"]))
     envelope = _payload_envelope([x.get("base_payload") for x in chosen if isinstance(x.get("base_payload"), dict)])
     return {
-        "key": family,
         "version": FAMILY_VERSION,
         "baselines": len(chosen),
         "same_family": len(candidates),
@@ -1453,6 +1600,8 @@ def choose_family_baseline(
         "base_peak": int(best["base_peak"]),
         "audio_uplift": bool(audio_uplift),
         "audio_diff_only": bool(not same_audio),
+        "stage_uplift": bool(any(x["stage_factor"] > 1.0 for x in chosen)),
+        "stage_factor": float(max(x["stage_factor"] for x in chosen)),
         "envelope": envelope,
         "envelope_summary": _payload_summary(envelope),
         "current_summary": _payload_summary(payload),
@@ -1463,10 +1612,42 @@ def choose_family_baseline(
                 "peak": int(x["peak"]),
                 "payload_excess": x["payload_excess"],
                 "audio_diff": x["audio_diff"],
+                "stage_factor": x["stage_factor"],
+                "base_stage2": x["base_stage2"],
+                "base_scale": x["base_scale"],
             }
             for x in chosen
         ],
     }
+
+
+def choose_family_baseline(
+    history: dict[str, Any],
+    family: str,
+    payload: dict[str, Any],
+    *,
+    exclude_sig: str = "",
+) -> dict[str, Any] | None:
+    candidates = _family_baselines(history, family, exclude_sig=exclude_sig)
+    info = _select_baselines(candidates, payload, allow_stage_uplift=False)
+    if info is not None:
+        info["key"] = family
+    return info
+
+
+def choose_stage_sibling_baseline(
+    history: dict[str, Any],
+    base_family: str,
+    payload: dict[str, Any],
+    *,
+    exclude_sig: str = "",
+) -> dict[str, Any] | None:
+    """Reuse a one-pass/two-pass sibling baseline for the same base weights."""
+    candidates = _stage_sibling_baselines(history, base_family, exclude_sig=exclude_sig)
+    info = _select_baselines(candidates, payload, allow_stage_uplift=True)
+    if info is not None:
+        info["key"] = base_family
+    return info
 
 
 def command_signature(
@@ -1628,6 +1809,7 @@ def record_measurement(
     note: str = "",
     *,
     family: str = "",
+    base_family: str = "",
     payload: dict[str, Any] | None = None,
 ) -> None:
     if not signature or not peak or int(peak.get("samples") or 0) <= 0:
@@ -1654,6 +1836,9 @@ def record_measurement(
     if family:
         entry["family"] = family
         entry["family_version"] = FAMILY_VERSION
+    base_family = str(base_family or old.get("base_family") or "").strip()
+    if base_family:
+        entry["base_family"] = base_family
     payload_obj = payload if isinstance(payload, dict) else old.get("payload")
     if isinstance(payload_obj, dict) and payload_obj:
         entry["payload"] = payload_obj
@@ -2515,7 +2700,8 @@ class Prepared:
     def __init__(self, cmd: list[str], state: dict[str, Any] | None, plan: Plan | None,
                  diag: dict[str, Any], signature: str, refs: list[dict[str, Any]],
                  should_measure: bool, reason: str = "",
-                 family: str = "", payload: dict[str, Any] | None = None) -> None:
+                 family: str = "", base_family: str = "",
+                 payload: dict[str, Any] | None = None) -> None:
         self.cmd = cmd
         self.state = state
         self.plan = plan
@@ -2525,6 +2711,7 @@ class Prepared:
         self.should_measure = should_measure
         self.reason = reason
         self.family = family
+        self.base_family = base_family
         self.payload = payload or {}
 
 
@@ -2552,6 +2739,7 @@ def prepare_command(
     refs, _roots = collect_model_refs(cmd, cfg, env, cwd)
     signature = command_signature(cmd, refs, cfg, app)
     family = family_key(cmd, refs, cfg, app)
+    base_family = base_family_key(cmd, refs, cfg, app)
     payload = payload_descriptor(cmd, app=app)
     history = _load_history()
     entry = history.get(signature) if isinstance(history.get(signature), dict) else None
@@ -2572,12 +2760,27 @@ def prepare_command(
     same_family_env = _payload_envelope([
         e.get("payload") for _sig, e in all_family if isinstance(e.get("payload"), dict)
     ])
+    all_siblings = _stage_sibling_baselines(history, base_family, exclude_sig=signature)
+    sibling_total = len(all_siblings)
+    sibling_env = _payload_envelope([
+        e.get("payload") for _sig, e in all_siblings if isinstance(e.get("payload"), dict)
+    ])
     family_info: dict[str, Any] | None = None
     match = "exact" if entry is not None else "none"
     if entry is None:
         family_info = choose_family_baseline(history, family, payload, exclude_sig=signature)
         if family_info is not None:
             match = "family"
+        else:
+            # Switching one-pass <-> two-pass (--latent-upscaler) does not
+            # change the staged weights.  Reuse the sibling-stage baseline
+            # (with a conservative uplift when adding the second pass) instead
+            # of treating the toggle as a model-family switch.
+            family_info = choose_stage_sibling_baseline(
+                history, base_family, payload, exclude_sig=signature,
+            )
+            if family_info is not None:
+                match = "stage"
     plan_entry: dict[str, Any] | None = entry
     if plan_entry is None and family_info is not None:
         plan_entry = {
@@ -2591,20 +2794,29 @@ def prepare_command(
         "history": bool(entry) or bool(family_info),
         "calibration": entry is None and bool(refs),
         "match": match,
+        "base_family": base_family,
         "payload": payload,
         "payload_summary": _payload_summary(payload),
         "family": {
             "key": family,
+            "base_family": base_family,
             "version": FAMILY_VERSION,
             "match": match,
             "same_family": family_total,
+            "same_base_family": sibling_total,
             "baselines": int(family_info.get("baselines") or 0) if family_info else 0,
             "peak": int(family_info.get("peak") or 0) if family_info else 0,
             "commit_peak": int(family_info.get("commit_peak") or 0) if family_info else 0,
             "audio_uplift": bool(family_info.get("audio_uplift")) if family_info else False,
-            "envelope": family_info.get("envelope") if family_info else same_family_env,
+            "stage_uplift": bool(family_info.get("stage_uplift")) if family_info else False,
+            "stage_factor": float(family_info.get("stage_factor") or 1.0) if family_info else 1.0,
+            "envelope": (
+                family_info.get("envelope") if family_info
+                else (sibling_env if sibling_total else same_family_env)
+            ),
             "envelope_summary": (
-                family_info.get("envelope_summary") if family_info else _payload_summary(same_family_env)
+                family_info.get("envelope_summary") if family_info
+                else _payload_summary(sibling_env if sibling_total else same_family_env)
             ),
             "current_summary": _payload_summary(payload),
             "sources": family_info.get("sources") if family_info else [],
@@ -2627,7 +2839,7 @@ def prepare_command(
     ) -> Prepared:
         return Prepared(
             cmd_out, state, plan, diag, signature, refs, should_measure, reason,
-            family=family, payload=payload,
+            family=family, base_family=base_family, payload=payload,
         )
 
     if not pstatus.available:
@@ -2652,9 +2864,21 @@ def prepare_command(
             extras.append(f"旧版基线 {legacy_total} 组不再参与匹配")
         reason = str(pdiag.get("reason") or "")
         if family_info is not None:
+            if match == "stage":
+                reason = (
+                    f"同权重族已有 {int(family_info.get('baselines') or 0)} 组跨一采/二采基线，"
+                    f"但本次未通过内存/Commit 门控（{reason}）；先磁盘校准本配置"
+                )
+            else:
+                reason = (
+                    f"同模型族已有 {int(family_info.get('baselines') or 0)} 组覆盖本次负载的基线，"
+                    f"但本次未通过内存/Commit 门控（{reason}）；先磁盘校准本配置"
+                )
+        elif sibling_total > 0:
             reason = (
-                f"同模型族已有 {int(family_info.get('baselines') or 0)} 组覆盖本次负载的基线，"
-                f"但本次未通过内存/Commit 门控（{reason}）；先磁盘校准本配置"
+                f"同权重族已有 {sibling_total} 组一采/二采基线，但本次负载超出已校准包络"
+                f"（本次 {_payload_summary(payload)}；同权重族已覆盖 {_payload_summary(sibling_env)}）；"
+                "先磁盘校准并记录，下次同权重族包络内负载可复用"
             )
         elif family_total > 0:
             reason = (
@@ -3266,6 +3490,17 @@ def _run_native(
                 )
                 if family.get("audio_uplift"):
                     why += "；含跨音频模式安全余量 1 GiB"
+            elif match == "stage":
+                why = (
+                    f"沿用同权重族跨一采/二采基线 {int(family.get('baselines') or 0)} 组"
+                    f"（保守峰值 {prep.plan.measured_peak/_GIB:.2f} GiB；"
+                    f"包络 {family.get('envelope_summary') or '-'}；"
+                    f"本次负载 {family.get('current_summary') or '-'}）"
+                )
+                if family.get("stage_uplift"):
+                    why += f"；含二采安全余量 ×{float(family.get('stage_factor') or 1.0):g}"
+                if family.get("audio_uplift"):
+                    why += "；含跨音频模式安全余量 1 GiB"
             elif match == "exact":
                 why = "命中同配置精确基线"
             else:
@@ -3287,6 +3522,7 @@ def _run_native(
                 "mapped": mapped_names,
                 "why": why,
                 "match": match,
+                "base_family": d.get("base_family") or "",
                 "family": family,
                 "payload": prep.payload,
                 "payload_summary": _payload_summary(prep.payload),
@@ -3296,7 +3532,12 @@ def _run_native(
             }
             match_label = (
                 f"同模型族基线（{int(family.get('baselines') or 0)} 组）"
-                if match == "family" else ("同配置基线" if match == "exact" else "基线")
+                if match == "family"
+                else (
+                    f"同权重族跨阶段基线（{int(family.get('baselines') or 0)} 组）"
+                    if match == "stage"
+                    else ("同配置基线" if match == "exact" else "基线")
+                )
             )
             _log_decision(
                 manager,
@@ -3322,6 +3563,7 @@ def _run_native(
             if prep is not None:
                 d = prep.diag or {}
                 decision["match"] = str(d.get("match") or "none")
+                decision["base_family"] = d.get("base_family") or ""
                 decision["family"] = d.get("family") if isinstance(d.get("family"), dict) else {}
                 decision["payload"] = prep.payload
                 decision["payload_summary"] = _payload_summary(prep.payload)
@@ -3342,8 +3584,12 @@ def _run_native(
             _LAST_DECISION = decision
             if calibrating:
                 fam = decision.get("family") or {}
-                if decision.get("match") == "family":
+                if decision.get("match") == "stage":
+                    tag = "同权重族跨阶段基线未通过内存/Commit 门控"
+                elif decision.get("match") == "family":
                     tag = "同族基线未通过内存/Commit 门控"
+                elif int(fam.get("same_base_family") or 0) > 0:
+                    tag = "新负载超出同权重族已校准包络"
                 elif int(fam.get("same_family") or 0) > 0:
                     tag = "新负载超出同族已校准包络"
                 else:
@@ -3405,7 +3651,7 @@ def _run_native(
                 note = "ram" if (prep.plan is not None) else "disk"
                 record_measurement(
                     sig, peak, model_refs, note,
-                    family=prep.family, payload=prep.payload,
+                    family=prep.family, base_family=prep.base_family, payload=prep.payload,
                 )
                 _log_decision(
                     manager,
@@ -3418,7 +3664,7 @@ def _run_native(
                     why = (
                         f"已记录该配置基线：私有工作集峰值 {peak['private_ws_peak']/_GIB:.2f} GiB、"
                         f"提交峰值 {peak['commit_peak']/_GIB:.2f} GiB；"
-                        "下次相同配置或同模型族包络内负载将按余量自动尝试装载"
+                        "下次相同配置、同模型族包络或一采/二采阶段切换将按余量自动尝试装载"
                     )
                     if not prov_ok:
                         why += f"（RAM 盘当前不可用：{prov_err or 'Provider 未就绪'}；修复前仍走磁盘）"
@@ -3439,6 +3685,7 @@ def _run_native(
                         "provider_available": prov_ok,
                         "preferred_mode": d.get("preferred_mode") or "",
                         "match": d.get("match") or "none",
+                        "base_family": d.get("base_family") or "",
                         "family": d.get("family") if isinstance(d.get("family"), dict) else {},
                         "payload": prep.payload,
                         "payload_summary": _payload_summary(prep.payload),

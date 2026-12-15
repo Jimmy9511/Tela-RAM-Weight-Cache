@@ -1,6 +1,35 @@
-Raw Studio RAM log excerpt for the v0.2.0 full-length verification
-(2026-12-16, Studio v0.5.1, production configuration). Chinese, unchanged
-except that only relevant lines are shown.
+Raw Studio RAM log excerpts (2026-12-16, Studio v0.5.1, production
+configuration). Chinese, unchanged except that only relevant lines are shown.
+
+v0.2.1 stage-switch evidence (the v0.2.0 behavior that v0.2.1 fixes), observed
+02:55-03:14 with the low-resolution swap configuration:
+
+[2026-12-16 02:55:29] 本次使用磁盘轨（新配置校准）：该命令配置还没有原生进程内存基线，本次先走磁盘轨校准并记录；...
+[2026-12-16 02:57:03] 校准渲染被取消（exit 1），未记录基线；下次同配置仍需校准
+[2026-12-16 02:58:48] 已记录原生内存基线：私有工作集峰值 5.15 GiB，提交峰值 18.90 GiB（disk，1494 次采样）
+[2026-12-16 03:01:36] 已记录原生内存基线：私有工作集峰值 5.23 GiB，提交峰值 18.38 GiB（ram，765 次采样）
+[2026-12-16 03:06:33] 本次使用磁盘轨（新配置校准）：...（开启二采，被当成新模型族）
+[2026-12-16 03:07:35] 校准渲染被取消（exit 1），未记录基线；下次同配置仍需校准
+[2026-12-16 03:09:42] 已记录原生内存基线：私有工作集峰值 5.89 GiB，提交峰值 18.91 GiB（disk，1838 次采样）
+[2026-12-16 03:11:01] 本次 DiT/TE 使用 RAM 盘：both，卷 25.2 GiB，实测主机峰值 5.9 GiB，保留 6.0 GiB；匹配：同配置基线
+[2026-12-16 03:12:47] 本次 DiT/TE 使用 RAM 盘：both，卷 25.2 GiB，实测主机峰值 5.9 GiB，保留 6.0 GiB；匹配：同配置基线
+
+Command check for the same run:
+
+  one-pass: ... --audio generate ... --preview on --prompt @... (no --latent-upscaler)
+  two-pass: ... --audio generate ... --latent-upscaler h3_upscaler_lms_v0.1.safetensors:denoise=0.45:x1.5 --preview on ...
+  Only the --latent-upscaler pair differs; checkpoint/TE/LoRA/quantisation/sampler/refs/size/audio are identical.
+
+  family(two-pass)            = 47e9c9e26449...
+  family(two-pass minus flag) = 5664f85615d4...  == family(single-stage baseline 465f3656...)
+
+  Real-history replay removing the two-pass 47e9 entries (keeping the 5.23 GiB
+  single-stage baseline) with release/stage replaced by sentinels:
+    match=stage, conservative peak 9.41 GiB, plan both,
+    required 25.17 + 9.41 + 6.0 = 40.58 GiB <= 48.9 GiB available,
+    no release/copy, command on V:\ paths.
+
+v0.2.0 full-length verification:
 
 [2026-12-16 02:28:09] 本次 DiT/TE 使用 RAM 盘：both，卷 25.2 GiB，实测主机峰值 14.3 GiB，保留 8.0 GiB；匹配：同模型族基线（1 组）；checkpoint=minimax-h3-ref2va-int4.safetensors, text_encoder=qwen3vl_32b_minimax_h3_int4.safetensors
 [2026-12-16 02:46:51] 已记录原生内存基线：私有工作集峰值 14.30 GiB，提交峰值 27.35 GiB（ram，17464 次采样）

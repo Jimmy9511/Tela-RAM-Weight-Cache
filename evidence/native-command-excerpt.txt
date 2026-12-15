@@ -7,6 +7,20 @@ full-length verification, captured after a same-family RAM working-set load
 The only modified model arguments are --checkpoint and --text-encoder: both
 point at the RAM volume. The binary is the official bin\tela.exe.
 
+Stage-switch evidence for v0.2.1 (low-resolution swap, same base weights):
+
+  one-pass:  ... --checkpoint minimax-h3-ref2va-int4.safetensors --quant dit=w4a8
+                 --text-encoder qwen3vl_32b_minimax_h3_int4.safetensors --quant text=w4a8
+                 --lora pika_h3_flex_ref2va_v1_bf16.safetensors:1:branch
+                 --sampler lcm --cfg 1.0 --knots 1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0
+                 --ref <ROLE_IMAGE>:0.6mp --ref <EXTRA_IMAGE>:0.5mp --ref <GUIDE_VIDEO>
+                 --size 512x224 --audio generate --crf 15 --pix-fmt yuv444p --preview on
+  two-pass:  (identical, plus) --latent-upscaler h3_upscaler_lms_v0.1.safetensors:denoise=0.45:x1.5
+
+  The only difference is the --latent-upscaler pair; checkpoint/TE/LoRA/quant/
+  sampler/refs/size/audio are identical. Family keys: two-pass 47e9c9e2...;
+  two-pass minus that option 5664f856... == single-stage baseline family 465f3656...
+
 Historical v0.1.0 excerpt (2026-12-15, Studio v0.4.15, dual-INT4 test):
 
 [17:42:38] [CMD] <STUDIO>\bin\tela.exe render --models "<MODELS>" --checkpoint V:\tela_ram_weights\diffusion_models\minimax-h3-fl2va-int4.safetensors --quant dit=w4a8 --text-encoder V:\tela_ram_weights\text_encoders\qwen3vl_32b_minimax_h3_int4.safetensors --quant vae-video-dec=int8 --quant text=w4a8 --cuda-graph auto --vram-budget 13800mb --qkv-chunk auto --lora minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors:1:branch --sampler euler --cfg 1.0 --shift 6/3 --steps 8 --size 928x544 --frames 56 --audio generate --crf 16 --pix-fmt yuv420p --seed 901 --window-frames 73 --preview on --prompt @<STUDIO>\outputs\cache\<prompt>.txt -o <STUDIO>\outputs\videos\<output>.mp4

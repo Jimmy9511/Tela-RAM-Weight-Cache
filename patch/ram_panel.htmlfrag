@@ -61,7 +61,7 @@
     <button class="btn btn-sm" id="rwUnloadBtn">卸载工作集</button>
     <button class="btn btn-sm" id="rwRefreshBtn">刷新</button>
   </div>
-<div class="rw-note">只改写官方 <b>tela render</b> 启动命令中的 --checkpoint / --text-encoder 为内存盘绝对路径；LoRA、VAE、缓存和输出仍走原路径。基线按「运行时 + 模型/量化/LoRA/管线参数」形成<b>模型族</b>；尺寸、帧数、参考素材和音频轨属于<b>负载包络</b>：同一模型族首次先磁盘校准，之后同族包络内（帧数、像素帧、参考图分辨率不高于已测）直接沿用该族最大实测峰值装载，不再要求同一段素材或同一画幅；明显更大的负载才需再校准一次。prompt、seed、输出名和 Studio 临时文件不参与。内存不足、Commit 不足或装载失败会自动回退磁盘。启用此模式会停用常驻 serve 并停止其进程。</div>
+<div class="rw-note">只改写官方 <b>tela render</b> 启动命令中的 --checkpoint / --text-encoder 为内存盘绝对路径；LoRA、VAE、缓存和输出仍走原路径。基线按「运行时 + 模型/量化/LoRA/管线参数」形成<b>模型族</b>；尺寸、帧数、参考素材和音频轨属于<b>负载包络</b>：同一模型族首次先磁盘校准，之后同族包络内（帧数、像素帧、参考图分辨率不高于已测）直接沿用该族最大实测峰值装载，不再要求同一段素材或同一画幅。开启/关闭二采（--latent-upscaler）不换权重族：有同阶段基线时优先用；只有一采基线时按保守的二采安全余量估算；本次结果会记为独立基线，之后同阶段直接命中。明显更大的负载才需再校准一次。prompt、seed、输出名和 Studio 临时文件不参与。内存不足、Commit 不足或装载失败会自动回退磁盘。启用此模式会停用常驻 serve 并停止其进程。</div>
 </div>
 <script>
 (function () {
@@ -136,13 +136,15 @@
     }
     var match = ld.match || '';
     if (state === 'ram_running' || state === 'ram_ok' || state === 'ram_failed') {
-      var prefix = (match === 'family') ? '同模型族复用 · ' : '';
+      var prefix = (match === 'family') ? '同模型族复用 · ' : ((match === 'stage') ? '同权重族阶段复用 · ' : '');
       if (state === 'ram_running') return prefix + 'RAM ' + (ld.mode || '') + '（运行中）';
       if (state === 'ram_ok') return prefix + 'RAM ' + (ld.mode || '') + '（已生效）';
       return prefix + 'RAM ' + (ld.mode || '') + '（渲染失败）';
     }
     if (state === 'calibrating') {
       if (match === 'family') return '同族基线未通过门控 · 磁盘校准（进行中）';
+      if (match === 'stage') return '同权重族阶段基线未通过门控 · 磁盘校准（进行中）';
+      if (ld.family && Number(ld.family.same_base_family || 0) > 0) return '新负载超出同权重族包络 · 磁盘校准（进行中）';
       if (ld.family && Number(ld.family.same_family || 0) > 0) return '新负载超出同族包络 · 磁盘校准（进行中）';
     }
     var map = {
@@ -189,7 +191,7 @@
     rows.push(row('实测基线', esc(cur) + ' 组可复用' + (famCount ? ' · ' + esc(famCount) + ' 个模型族' : '') +
       (exactOnly ? ' · ' + esc(exactOnly) + ' 组仅精确匹配' : '') +
       (leg ? ' · 旧版 ' + esc(leg) + ' 组（不参与匹配）' : '') +
-      '<br><span style="color:var(--ink-3);font-weight:400">按运行时+模型/量化/LoRA/管线参数形成模型族；尺寸/帧数/参考素材/音频轨作为负载包络，同族包络内沿用最大实测峰值，超出包络才需再校准；prompt / seed / 输出名 / 临时文件不参与</span>'));
+      '<br><span style="color:var(--ink-3);font-weight:400">按运行时+模型/量化/LoRA/管线参数形成模型族；尺寸/帧数/参考素材/音频轨作为负载包络，同族包络内沿用最大实测峰值；一采/二采切换按同权重族跨阶段复用（仅一采基线时加二采安全余量）；超出包络才需再校准；prompt / seed / 输出名 / 临时文件不参与</span>'));
     if (s.measurements && s.measurements.length) {
       var m0 = s.measurements[0];
       var legacyM = (m0.signature_version != null && s.signature_version != null &&
@@ -207,7 +209,9 @@
     if (ld && ld.at) {
       var matchTxt = '';
       if (ld.match === 'family') matchTxt = '同模型族复用（' + esc(fam.baselines || 0) + ' 组 · 保守峰值 ' + gb(fam.peak) + '）';
+      else if (ld.match === 'stage') matchTxt = '同权重族跨阶段复用（' + esc(fam.baselines || 0) + ' 组 · 保守峰值 ' + gb(fam.peak) + (fam.stage_uplift ? ' · 二采余量 ×' + Number(fam.stage_factor || 1).toFixed(1) : ' · 沿用二采基线') + '）';
       else if (ld.match === 'exact') matchTxt = '同配置精确命中';
+      else if (Number(fam.same_base_family || 0) > 0) matchTxt = '同权重族 ' + esc(fam.same_base_family) + ' 组，本次未覆盖';
       else if (Number(fam.same_family || 0) > 0) matchTxt = '同族 ' + esc(fam.same_family) + ' 组，本次未覆盖';
       if (matchTxt) {
         rows.push(row('基线匹配', matchTxt + (fam.envelope_summary ?
@@ -245,17 +249,21 @@
     if (s.last_error) notes.push('最近错误：' + esc(s.last_error));
     if (state === 'calibrating') {
       if (ld.match === 'family') notes.push('同模型族基线存在，但本次未通过内存/Commit 门控：先磁盘校准本配置的精确峰值；也可释放内存或降低保留量后重试。');
+      else if (ld.match === 'stage') notes.push('同权重族跨一采/二采基线存在，但本次未通过内存/Commit 门控：先磁盘校准本配置的精确峰值；也可释放内存或降低保留量后重试。');
+      else if (Number(fam.same_base_family || 0) > 0) notes.push('本次负载超出同权重族（一采/二采）已校准包络：先磁盘校准并记录；完成后同权重族包络内负载可直接复用，无需同一段素材。');
       else if (Number(fam.same_family || 0) > 0) notes.push('本次负载超出同族已校准包络（帧数/像素帧/参考图分辨率更大）：先磁盘校准并记录；完成后同族包络内负载可直接复用，无需同一段素材。');
       else notes.push('当前模型族尚无基线：本次走磁盘校准并记录峰值；完成后同配置或同模型族包络内负载会自动尝试装载。');
     }
-    if (state === 'calibration_recorded') notes.push('基线已记录；下次同配置或同模型族包络内负载（帧数、像素帧、参考图分辨率不高于已测）会按余量自动尝试装载，无需再用同一段素材或同一画幅（提示词、种子、输出名和临时文件变化不影响复用）。');
+    if (state === 'calibration_recorded') notes.push('基线已记录；下次同配置、同模型族包络内负载（帧数、像素帧、参考图分辨率不高于已测）或一采/二采阶段切换会按余量自动尝试装载，无需再用同一段素材或同一画幅（提示词、种子、输出名和临时文件变化不影响复用）。');
     if (state === 'calibration_failed') notes.push('本次校准未完成、被取消或未采到样本，未记录基线；下次同配置仍会先校准。');
     if (state === 'not_fit') notes.push('这是内存/健康门控，不是渲染错误：已有基线但装不下；可关闭占用内存的程序、降低画幅/帧数或调整保留量后重试。');
     if (state === 'commit_short') notes.push('Commit 余量不足：不是渲染错误；可关闭占用提交内存的程序或降低负载后重试。');
     if (state === 'provider_unavailable') notes.push('RAM 盘当前不可用：' + esc(ld.provider_error || 'Provider 未就绪') + '；修复后将按基线自动尝试装载。');
-    if (state === 'ram_ok') notes.push(ld.match === 'family'
-      ? '本次沿用同模型族已校准包络，无需重新校准；已使用 RAM 权重。新负载会记录为独立精确基线，工作集保留在内存盘可直接复用。'
-      : '本次已使用 RAM 权重；工作集保留在内存盘，下次相同/兼容配置可直接复用，不用重新复制。');
+    if (state === 'ram_ok') {
+      if (ld.match === 'stage') notes.push('本次沿用同权重族跨一采/二采基线估算峰值（' + (fam.stage_uplift ? '含二采安全余量 ×' + Number(fam.stage_factor || 1).toFixed(1) : '直接沿用二采基线，偏保守') + '），无需重新校准；已使用 RAM 权重。本次结果会记录为独立基线，之后同配置或同阶段直接命中。');
+      else if (ld.match === 'family') notes.push('本次沿用同模型族已校准包络，无需重新校准；已使用 RAM 权重。新负载会记录为独立精确基线，工作集保留在内存盘可直接复用。');
+      else notes.push('本次已使用 RAM 权重；工作集保留在内存盘，下次相同/兼容配置可直接复用，不用重新复制。');
+    }
     if (ld.loaded_reuse) notes.push('工作集已装载，本次直接复用（不卸载、不重拷）：为免重新装载，保留量按当前可用余量收紧到 ' + gb(ld.reserve_effective) + ' GiB（配置 ' + gb(s.reserve_gb * 1073741824) + ' GiB，最低 4 GiB）。');
     if (state === 'ram_failed') notes.push('RAM 已装载但渲染失败（exit ' + esc(ld.exit_code) + '）；基线未更新，请查看任务日志。');
     if (state === 'stage_failed' || state === 'post_mount_low_memory' || state === 'pre_start_error') notes.push('本次已回退磁盘：' + esc(ld.why || ''));
