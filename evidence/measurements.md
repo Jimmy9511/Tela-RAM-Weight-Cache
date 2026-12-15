@@ -3,7 +3,63 @@
 All numbers below are from the development machine and the RAM-only add-on.
 They are engineering evidence, not a controlled benchmark.
 
-## Environment
+## v0.2.0 verification (2026-12-16, Studio v0.5.1)
+
+Same development machine (Windows 10 22H2, Ryzen 7 5800X3D, 64 GB RAM,
+RTX 4080 16 GB, OSFMount 3.3.1000, tela v0.5.21 official cu134); Studio was
+upgraded from v0.4.15 to **v0.5.1**. The desktop was not GPU-idle (DSH, Edge
+and WeChat WebView running).
+
+### Same-family full-length run
+
+Request: INT4 ref2va DiT (`minimax-h3-ref2va-int4.safetensors`) + INT4/w4a8 TE
+(`qwen3vl_32b_minimax_h3_int4.safetensors`) + Pika LoRA + Latent 3d_conv refine,
+141 frames / 1632x928, `audio forced`.
+
+- Family baseline: soyo04 (158 frames / 1408x1056 / forced, 14.30 GiB peak,
+  235M pixel-frames). This run's payload is 141f / 1.51 MP = 214M
+  pixel-frames, so it is covered by the same family envelope.
+- No recalibration: exact signature was new, but `choose_family_baseline`
+  selected the soyo04 baseline. Plan: 25.17 GiB volume + 14.30 GiB peak +
+  8.0 GiB reserve = 47.47 GiB <= 48.3 GiB available. Log:
+  `匹配：同模型族基线（1 组）`.
+- Copy/verify of the 25.17 GiB working set: about 49 s.
+- HUD: `enc 7.7 s / dit 1061.4 s / dec 29.1 s`; total 20 min 06 s; output
+  `soyo06_2pass_01.mp4` (2432x1408, 134 frames).
+- RAM run baseline: private WS peak 14.30 GiB, commit 27.35 GiB (17,464
+  samples); `state=ram_ok`, `match=family`, `recorded=true`; history 6 entries
+  (3 in this family + 3 exact-only).
+- Post-task: the `V:` working set stayed loaded (both, 25.17 GiB; host
+  available about 22 GiB). A decision-only probe with release/stage disabled
+  returned `loaded_reuse=true`, `plan both`, effective reserve 7.38 GiB, and
+  the command still using `V:\` paths.
+- Reserve: the test machine set `ram_weights_reserve_gb` to 6.0 GiB because
+  with the auto 8 GiB reserve and about 46.8 GiB free when unmounted, a fresh
+  `both` plan (25.17 + 14.30 + 8.0 = 47.47 GiB) was about 0.6 GiB short.
+  During the task about 7.6 GiB remained free.
+- This task is DiT-bound. The RAM route mainly cuts weight load/encode
+  (about 30 s on the disk round to 7.7 s) and avoids re-reading 25 GiB; it does
+  not shorten diffusion math. Short clips show a larger load-phase win (see
+  the v0.1.0 dual-INT4 history below).
+
+### Non-GPU tests (clean Studio v0.5.1 copy)
+
+| Test | Result |
+|---|---:|
+| `scripts\ram-weights-selftest.py` | 58 PASS / 0 FAIL |
+| `scripts\ram-weights-helper-selftest.py` | 2 PASS / 0 FAIL |
+| `scripts\ram-weights-native-hook-selftest.py` | 10 PASS / 0 FAIL |
+| `scripts\ram-weights-panel-selftest.js` (`node`, fake DOM) | 5 PASS / 0 FAIL |
+| `tests\test_installer.py` | 6 tests passed |
+
+`install.ps1 -Uninstall` was also checked: after removal, `studio/app.py` and
+`studio/static/index.html` were byte-identical to the clean v0.5.1 files.
+
+---
+
+## v0.1.0 historical evidence (2026-12-15, Studio v0.4.15)
+
+### Environment
 
 | Item | Value |
 |---|---|
@@ -84,7 +140,7 @@ exit discards it. It therefore did not replace a RAM-disk TE cache and made
 the DiT-only plan worse. See [docs/design-notes.md](../docs/design-notes.md)
 for the detailed history.
 
-## Non-GPU tests
+## Non-GPU tests (v0.1.0 historical)
 
 From a clean Tela-H3-Studio v0.4.15 tree after copying this release's files
 with the installer (`--with-tests`):

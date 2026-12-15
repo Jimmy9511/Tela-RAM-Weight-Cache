@@ -3,8 +3,10 @@
 
 This is the RAM-only Studio integration layer.  It intentionally does not
 install helper services, OSFMount, tela, model weights, or the optional warm
-serve add-on.  It supports a stock Studio v0.4.15 tree and also preserves an
-existing warm-engine wrapper if that add-on is already present.
+serve add-on.  It is tested against a stock Tela-H3-Studio v0.5.1 tree and
+also preserves an existing warm-engine wrapper if that add-on is already
+present.  Other Studio versions with the same __main__ / topbar anchors may
+work but are not validated by this release.
 """
 from __future__ import annotations
 
@@ -18,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 PKG = Path(__file__).resolve().parent.parent
 
 CAPTURE_MARK = "# [ram-weights patch] capture"
@@ -26,7 +28,11 @@ INSTALL_MARK = "# [ram-weights patch] native tela CLI"
 WARM_MARK = "[warm-engine patch]"
 CHIP_MARK = 'id="rwChip"'
 PANEL_MARK = "NATIVE RAM WEIGHT CACHE PANEL"
-MAIN_RE = re.compile(r"(?m)^if __name__ == [\"']__main__[\"']:[ \t]*\r?\n")
+# Studio v0.5.1 has an early ``if __name__ == "__main__": sys.modules[...]``
+# bootstrap guard near the top and the real ``main()`` guard at the end.  Match
+# the guard that actually calls main(), otherwise the RAM hooks are inserted at
+# the top of the file before TaskManager exists and silently do nothing.
+MAIN_RE = re.compile(r"(?m)^if __name__ == [\"']__main__[\"']:[ \t]*\r?\n[ \t]*main\(\)")
 
 RUNTIME_SCRIPTS = [
     "ramdisk_helper.ps1",
@@ -38,6 +44,7 @@ TEST_SCRIPTS = [
     "ram-weights-selftest.py",
     "ram-weights-helper-selftest.py",
     "ram-weights-native-hook-selftest.py",
+    "ram-weights-panel-selftest.js",
 ]
 
 
@@ -144,9 +151,45 @@ def patch_app(app_text: str, capture: str, install: str, nl: str) -> str:
     return append_block_before(text, main.start(), install, nl)
 
 
+def _chip_span(text: str) -> tuple[int, int] | None:
+    pos = text.find(CHIP_MARK)
+    if pos < 0:
+        return None
+    start = text.rfind("<button", 0, pos)
+    if start < 0:
+        return None
+    line_start = text.rfind("\n", 0, start) + 1
+    if text[line_start:start].strip(" \t") == "":
+        start = line_start
+    end = text.find("</button>", pos)
+    if end < 0:
+        return None
+    return start, end + len("</button>")
+
+
+def _panel_span(text: str) -> tuple[int, int] | None:
+    pos = text.find(PANEL_MARK)
+    if pos < 0:
+        return None
+    start = text.rfind("<!--", 0, pos)
+    if start < 0:
+        return None
+    end = text.find("</script>", pos)
+    if end < 0:
+        return None
+    return start, end + len("</script>")
+
+
 def patch_index(index_text: str, chip: str, panel: str, nl: str) -> str:
+    """Insert the RAM chip/panel, or replace an older release's copy in place."""
     text = index_text
-    if CHIP_MARK not in text:
+    chip_text = as_target_nl(chip, nl).strip("\r\n")
+    panel_text = as_target_nl(panel, nl).strip("\r\n")
+    span = _chip_span(text)
+    if span is not None:
+        if text[span[0]:span[1]] != chip_text:
+            text = text[:span[0]] + chip_text + text[span[1]:]
+    else:
         warm_chip = 'id="weChip"'
         if warm_chip in text:
             anchor = text.find(warm_chip)
@@ -158,21 +201,61 @@ def patch_index(index_text: str, chip: str, panel: str, nl: str) -> str:
         if end < 0:
             raise RuntimeError("cannot find the end of the chip anchor")
         insert_at = end + len("</button>")
-        text = text[:insert_at] + nl + as_target_nl(chip, nl).rstrip("\r\n") + text[insert_at:]
-    if PANEL_MARK not in text:
+        text = text[:insert_at] + nl + chip_text + text[insert_at:]
+    span = _panel_span(text)
+    if span is not None:
+        if text[span[0]:span[1]] != panel_text:
+            text = text[:span[0]] + panel_text + text[span[1]:]
+    else:
         body = text.rfind("</body>")
         if body < 0:
             raise RuntimeError("cannot find </body> in index.html")
-        panel_text = as_target_nl(panel, nl).strip("\r\n")
         text = text[:body] + nl + panel_text + nl + text[body:]
     return text
 
 
-def remove_exact(text: str, block: str, nl: str) -> tuple[str, bool]:
+def remove_exact(text: str, block: str, nl: str, *,
+                 strip_before: bool = False, strip_after: int = 0) -> tuple[str, bool]:
+    """Remove an inserted block, including the blank-line padding it added.
+
+    ``append_block_before`` inserts ``block + nl + nl``; the UI insertions add a
+    newline before the chip/panel and one after the panel.  Consuming that
+    padding makes uninstall restore the original file exactly (instead of
+    leaving stray blank lines).
+    """
     b = as_target_nl(block, nl).strip("\r\n")
-    if b in text:
-        return text.replace(b, ""), True
-    return text, False
+    idx = text.find(b)
+    if idx < 0:
+        return text, False
+    start, end = idx, idx + len(b)
+    if strip_before and text[max(0, start - len(nl)):start] == nl:
+        start -= len(nl)
+    for _ in range(strip_after):
+        if text.startswith(nl, end):
+            end += len(nl)
+    return text[:start] + text[end:], True
+
+
+def remove_index_ui(text: str, nl: str) -> tuple[str, bool, bool]:
+    """Remove the RAM panel and chip regardless of which release inserted them."""
+    panel_ok = chip_ok = False
+    span = _panel_span(text)
+    if span is not None:
+        start, end = span
+        if text[max(0, start - len(nl)):start] == nl:
+            start -= len(nl)
+        if text.startswith(nl, end):
+            end += len(nl)
+        text = text[:start] + text[end:]
+        panel_ok = True
+    span = _chip_span(text)
+    if span is not None:
+        start, end = span
+        if text[max(0, start - len(nl)):start] == nl:
+            start -= len(nl)
+        text = text[:start] + text[end:]
+        chip_ok = True
+    return text, chip_ok, panel_ok
 
 
 def uninstall(root: Path, app: Path, index: Path, app_text: str, index_text: str,
@@ -181,16 +264,14 @@ def uninstall(root: Path, app: Path, index: Path, app_text: str, index_text: str
     warnings: list[str] = []
     new_app = app_text
     for name, block in (("capture", capture), ("install", install)):
-        new_app, ok = remove_exact(new_app, block, nl)
+        new_app, ok = remove_exact(new_app, block, nl, strip_after=2)
         if not ok:
             warnings.append(f"app.py: {name} block was not found exactly")
     inlinew = newline_of(index_text)
-    new_index = index_text
-    new_index, ok = remove_exact(new_index, chip, inlinew)
-    if not ok:
+    new_index, chip_ok, panel_ok = remove_index_ui(index_text, inlinew)
+    if not chip_ok:
         warnings.append("index.html: RAM chip was not found exactly")
-    new_index, ok = remove_exact(new_index, panel, inlinew)
-    if not ok:
+    if not panel_ok:
         warnings.append("index.html: RAM panel was not found exactly")
     write_preserve(app, new_app, app.read_bytes().startswith(b"\xef\xbb\xbf"))
     write_preserve(index, new_index, index.read_bytes().startswith(b"\xef\xbb\xbf"))
@@ -224,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="Tela-H3-Studio root (contains studio/app.py)")
     ap.add_argument("--uninstall", action="store_true")
     ap.add_argument("--with-tests", action="store_true",
-                    help="also copy the three RAM self-test scripts into <root>/scripts")
+                    help="also copy the four RAM self-test scripts into <root>/scripts")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     root = Path(args.studio_root).expanduser() if args.studio_root else Path.cwd()

@@ -61,7 +61,7 @@
     <button class="btn btn-sm" id="rwUnloadBtn">卸载工作集</button>
     <button class="btn btn-sm" id="rwRefreshBtn">刷新</button>
   </div>
-  <div class="rw-note">只改写官方 <b>tela render</b> 启动命令中的 --checkpoint / --text-encoder 为内存盘绝对路径；LoRA、VAE、缓存和输出仍走原路径。首次未测量的配置会先走磁盘并记录原生进程内存峰值；不健康或失败自动回退磁盘。</div>
+<div class="rw-note">只改写官方 <b>tela render</b> 启动命令中的 --checkpoint / --text-encoder 为内存盘绝对路径；LoRA、VAE、缓存和输出仍走原路径。基线按「运行时 + 模型/量化/LoRA/管线参数」形成<b>模型族</b>；尺寸、帧数、参考素材和音频轨属于<b>负载包络</b>：同一模型族首次先磁盘校准，之后同族包络内（帧数、像素帧、参考图分辨率不高于已测）直接沿用该族最大实测峰值装载，不再要求同一段素材或同一画幅；明显更大的负载才需再校准一次。prompt、seed、输出名和 Studio 临时文件不参与。内存不足、Commit 不足或装载失败会自动回退磁盘。启用此模式会停用常驻 serve 并停止其进程。</div>
 </div>
 <script>
 (function () {
@@ -110,54 +110,170 @@
     if (!available || !st) { chip.style.display = 'none'; return; }
     chip.style.display = '';
     var dot = $('rwDot'), txt = $('rwChipTxt');
+    var ws = st.working_set || {};
+    var cur = (st.history_current != null) ? Number(st.history_current) : Number(st.history_entries || 0);
+    var leg = Number(st.history_legacy || 0);
     if (!st.enabled) {
       dot.style.background = '#CBD5E1'; txt.textContent = 'RAM 权重 关闭';
     } else if (!st.provider || !st.provider.available) {
       dot.style.background = '#D97706'; txt.textContent = 'RAM 权重 不可用';
-    } else if (st.working_set && st.working_set.valid) {
+    } else if (ws.valid && (ws.files || []).length) {
       dot.style.background = '#059669'; txt.textContent = 'RAM 权重 已装载';
+    } else if (cur > 0) {
+      dot.style.background = '#D97706'; txt.textContent = 'RAM 权重 就绪';
+    } else if (leg > 0) {
+      dot.style.background = '#D97706'; txt.textContent = 'RAM 权重 待重校准';
     } else {
       dot.style.background = '#D97706'; txt.textContent = 'RAM 权重 待校准';
     }
+  }
+  function stateLabel(ld) {
+    var state = ld.state || '';
+    if (!state) {
+      if (ld.mode === 'calibrate') state = 'calibrating';
+      else if (ld.mode === 'baseline') state = 'calibration_recorded';
+      else if (ld.mode === 'disk') state = 'disk';
+    }
+    var match = ld.match || '';
+    if (state === 'ram_running' || state === 'ram_ok' || state === 'ram_failed') {
+      var prefix = (match === 'family') ? '同模型族复用 · ' : '';
+      if (state === 'ram_running') return prefix + 'RAM ' + (ld.mode || '') + '（运行中）';
+      if (state === 'ram_ok') return prefix + 'RAM ' + (ld.mode || '') + '（已生效）';
+      return prefix + 'RAM ' + (ld.mode || '') + '（渲染失败）';
+    }
+    if (state === 'calibrating') {
+      if (match === 'family') return '同族基线未通过门控 · 磁盘校准（进行中）';
+      if (ld.family && Number(ld.family.same_family || 0) > 0) return '新负载超出同族包络 · 磁盘校准（进行中）';
+    }
+    var map = {
+      calibrating: '新配置校准（磁盘，进行中）',
+      calibration_recorded: '已记录该配置基线（磁盘）',
+      calibration_failed: '校准未完成（未记录基线）',
+      ram_running: 'RAM ' + (ld.mode || '') + '（运行中）',
+      ram_ok: 'RAM ' + (ld.mode || '') + '（已生效）',
+      ram_failed: 'RAM ' + (ld.mode || '') + '（渲染失败）',
+      not_fit: '已有基线，但本次未装载',
+      commit_short: '已有基线，但 Commit 余量不足，本次未装载',
+      provider_unavailable: 'RAM 盘不可用，本次走磁盘',
+      stage_failed: 'RAM 装载失败，已回退磁盘',
+      post_mount_low_memory: '装载后内存不足，已回退磁盘',
+      pre_start_error: '启动前异常，已回退磁盘',
+      not_applicable: '不适用（该命令没有可搬运的 DiT/TE 权重）',
+      disk: '磁盘（回退）',
+      disabled: 'RAM 权重缓存已关闭',
+      unloaded: '工作集已手动卸载'
+    };
+    return map[state] || ('RAM ' + (ld.mode || ''));
   }
   function paintRows() {
     if (!st) return;
     var s = st, p = s.provider || {}, ws = s.working_set || {}, h = s.host || {}, ld = s.last_decision || {};
     var files = ws.files || [];
     var rows = [];
+    var cur = (s.history_current != null) ? Number(s.history_current) : Number(s.history_entries || 0);
+    var leg = Number(s.history_legacy || 0);
+    var wsValid = !!(ws.valid && files.length);
+    var state = ld.state || '';
+    if (!state) {
+      if (ld.mode === 'calibrate') state = 'calibrating';
+      else if (ld.mode === 'baseline') state = 'calibration_recorded';
+    }
+    var fam = ld.family || {};
     rows.push(row('模式', s.enabled ? '<span style="color:var(--green)">已启用</span>' : '关闭'));
     rows.push(row('权重来源', (p.kind === 'managed' ? '管理员助手 + OSFMount' : (p.kind === 'existing' ? '已挂载目录' : esc(p.kind || '-'))) +
       (p.available ? '' : '<br><span style="color:var(--amber)">' + esc(p.error || '不可用') + '</span>')));
-    rows.push(row('宿主内存', gb(h.available) + ' 可用 / ' + gb(h.total) + ' · 保留 ' + gb(s.reserve_gb * 1073741824)));
-    rows.push(row('实测基线', esc(s.history_entries) + ' 组（按运行时+模型+参数+尺寸记录）'));
+    rows.push(row('宿主内存', gb(h.available) + ' 可用 / ' + gb(h.total) + ' · 保留 ' + gb(s.reserve_gb * 1073741824) +
+      (h.commit_available != null ? '<br>Commit 可用 ' + gb(h.commit_available) : '')));
+    var famCount = Number(s.history_families || 0);
+    var exactOnly = Number(s.history_exact_only || 0);
+    rows.push(row('实测基线', esc(cur) + ' 组可复用' + (famCount ? ' · ' + esc(famCount) + ' 个模型族' : '') +
+      (exactOnly ? ' · ' + esc(exactOnly) + ' 组仅精确匹配' : '') +
+      (leg ? ' · 旧版 ' + esc(leg) + ' 组（不参与匹配）' : '') +
+      '<br><span style="color:var(--ink-3);font-weight:400">按运行时+模型/量化/LoRA/管线参数形成模型族；尺寸/帧数/参考素材/音频轨作为负载包络，同族包络内沿用最大实测峰值，超出包络才需再校准；prompt / seed / 输出名 / 临时文件不参与</span>'));
     if (s.measurements && s.measurements.length) {
       var m0 = s.measurements[0];
-      rows.push(row('最近实测', '私有 ' + gb(m0.private_ws_peak) + ' · commit ' + gb(m0.commit_peak) +
-        ' · 共享 ' + gb(m0.shared_ws_peak) + ' · ' + esc(m0.samples) + ' 采样'));
+      var legacyM = (m0.signature_version != null && s.signature_version != null &&
+        Number(m0.signature_version) < Number(s.signature_version));
+      rows.push(row('最近实测', (legacyM ? '旧版 · ' : '') + '私有 ' + gb(m0.private_ws_peak) + ' · commit ' + gb(m0.commit_peak) +
+        ' · 共享 ' + gb(m0.shared_ws_peak) + ' · ' + esc(m0.samples) + ' 采样 · ' + (m0.note === 'ram' ? 'RAM 轮' : '磁盘校准') +
+        (m0.payload_summary ? ' · ' + esc(m0.payload_summary) : '')));
     }
-    rows.push(row('RAM 工作集', ws.present ? (esc(ws.plan_mode || '-') + ' · 卷 ' + gb(ws.volume_bytes) + (ws.valid ? '' : ' · 文件校验失败')) : '未装载'));
+    rows.push(row('RAM 工作集', ws.present ? (esc(ws.plan_mode || '-') + ' · 卷 ' + gb(ws.volume_bytes) + (ws.valid ? '' : ' · 文件校验失败')) :
+      ('未装载' + (ld && ld.mode === 'baseline' ? '（下次同配置/同族包络内将尝试装载）' : ''))));
     if (ws.present && ws.root) rows.push(row('挂载位置', '<span style="word-break:break-all">' + esc(ws.root) + '</span>'));
     if (ws.present) rows.push(row('文件', files.map(function (f) {
       return esc(f.role) + ': ' + esc(f.name) + ' (' + gb(f.size) + ')';
     }).join('<br>')));
     if (ld && ld.at) {
-      var why = ld.mode === 'disk' ? esc(ld.why || '') : '';
-      rows.push(row('上次决策', (ld.mode === 'disk' ? '磁盘' : ('RAM ' + esc(ld.mode))) + (why ? '<br>' + why : '')));
+      var matchTxt = '';
+      if (ld.match === 'family') matchTxt = '同模型族复用（' + esc(fam.baselines || 0) + ' 组 · 保守峰值 ' + gb(fam.peak) + '）';
+      else if (ld.match === 'exact') matchTxt = '同配置精确命中';
+      else if (Number(fam.same_family || 0) > 0) matchTxt = '同族 ' + esc(fam.same_family) + ' 组，本次未覆盖';
+      if (matchTxt) {
+        rows.push(row('基线匹配', matchTxt + (fam.envelope_summary ?
+          '<br><span style="color:var(--ink-3);font-weight:400">包络 ' + esc(fam.envelope_summary) +
+          (fam.current_summary ? '；本次 ' + esc(fam.current_summary) : '') + '</span>' : '')));
+      }
+      var why = esc(ld.why || '');
+      rows.push(row('上次决策', esc(stateLabel(ld)) + (why ? '<br>' + why : '')));
+    }
+    var mm = ld.memory || null;
+    if (mm && mm.volume != null && (state === 'not_fit' || state === 'calibrating' || state === 'ram_ok' || state === 'ram_running' || state === 'ram_failed')) {
+      var eq = '卷 ' + gb(mm.volume) + ' + 峰值 ' + gb(mm.peak) + ' + 保留 ' + gb(mm.reserve) + ' = ' + gb(mm.required);
+      if (state === 'not_fit' || (state === 'calibrating' && Number(mm.shortfall || 0) > 0)) eq += ' > 可用 ' + gb(mm.available) + '（差 ' + gb(mm.shortfall) + '）';
+      else if (state === 'calibrating' && Number(mm.commit_shortfall || 0) > 0) eq += '；Commit 可用 ' + gb(mm.commit_available) + '，差 ' + gb(mm.commit_shortfall);
+      else eq += ' ≤ 可用 ' + gb(mm.available) + (mm.available_after != null ? '（装载后约 ' + gb(mm.available_after) + '）' : '');
+      rows.push(row('内存账', eq));
+    }
+    if (mm && mm.rejected && mm.rejected.length && (state === 'not_fit' || state === 'calibrating' || state === 'ram_ok' || state === 'ram_running')) {
+      rows.push(row('未选方案', mm.rejected.map(function (x) {
+        return esc(x.mode) + '：' + esc(x.why || '');
+      }).join('<br>')));
+    } else if (mm && state === 'commit_short' && mm.commit_required) {
+      rows.push(row('Commit 账', 'Commit 可用 ' + gb(mm.commit_available) + ' < 提交峰值 ' + gb(mm.commit_peak) +
+        ' + 安全余量 ' + gb(mm.commit_headroom) + '（差 ' + gb(mm.commit_shortfall) + '）'));
     }
     $('rwRows').innerHTML = rows.join('');
     $('rwFiles').innerHTML = (ws.present && files.every(function (f) { return f.valid; }))
       ? '' : (ws.present ? '<div class="rw-files">工作集文件缺失或时间戳已变，下次任务会重新装载。</div>' : '');
     var notes = [];
     if (!s.enabled) notes.push('当前未启用；官方原生 CLI 以原磁盘路径运行，不需要任何重编的 tela runtime。');
-    if (s.enabled && s.history_entries === 0) notes.push('还没有原生内存基线：先跑一次原生 render（磁盘），这一步只测量，之后才会自动尝试装载。');
+    if (s.enabled && cur === 0 && leg === 0) notes.push('还没有原生内存基线：先跑一次原生 render（磁盘）做校准，之后同配置或同模型族包络内负载会自动尝试装载。');
+    if (s.enabled && cur === 0 && leg > 0) notes.push('当前没有可复用基线：旧版 ' + leg + ' 组不参与匹配（保留供审计），需按新格式校准一次；同一模型族首次校准后即可复用。');
+    if (s.enabled && cur > 0 && leg > 0) notes.push('旧版基线 ' + leg + ' 组不参与匹配（保留供审计）；可用基线 ' + cur + ' 组' + (famCount ? '（' + famCount + ' 个模型族）' : '') + '按同配置/同族包络复用。');
     if (s.busy) notes.push('当前有任务在运行；切换模式/卸载需等任务结束。');
     if (s.last_error) notes.push('最近错误：' + esc(s.last_error));
-    if (ld && ld.mode === 'disk' && ld.why) notes.push('最近回退磁盘：' + esc(ld.why));
+    if (state === 'calibrating') {
+      if (ld.match === 'family') notes.push('同模型族基线存在，但本次未通过内存/Commit 门控：先磁盘校准本配置的精确峰值；也可释放内存或降低保留量后重试。');
+      else if (Number(fam.same_family || 0) > 0) notes.push('本次负载超出同族已校准包络（帧数/像素帧/参考图分辨率更大）：先磁盘校准并记录；完成后同族包络内负载可直接复用，无需同一段素材。');
+      else notes.push('当前模型族尚无基线：本次走磁盘校准并记录峰值；完成后同配置或同模型族包络内负载会自动尝试装载。');
+    }
+    if (state === 'calibration_recorded') notes.push('基线已记录；下次同配置或同模型族包络内负载（帧数、像素帧、参考图分辨率不高于已测）会按余量自动尝试装载，无需再用同一段素材或同一画幅（提示词、种子、输出名和临时文件变化不影响复用）。');
+    if (state === 'calibration_failed') notes.push('本次校准未完成、被取消或未采到样本，未记录基线；下次同配置仍会先校准。');
+    if (state === 'not_fit') notes.push('这是内存/健康门控，不是渲染错误：已有基线但装不下；可关闭占用内存的程序、降低画幅/帧数或调整保留量后重试。');
+    if (state === 'commit_short') notes.push('Commit 余量不足：不是渲染错误；可关闭占用提交内存的程序或降低负载后重试。');
+    if (state === 'provider_unavailable') notes.push('RAM 盘当前不可用：' + esc(ld.provider_error || 'Provider 未就绪') + '；修复后将按基线自动尝试装载。');
+    if (state === 'ram_ok') notes.push(ld.match === 'family'
+      ? '本次沿用同模型族已校准包络，无需重新校准；已使用 RAM 权重。新负载会记录为独立精确基线，工作集保留在内存盘可直接复用。'
+      : '本次已使用 RAM 权重；工作集保留在内存盘，下次相同/兼容配置可直接复用，不用重新复制。');
+    if (ld.loaded_reuse) notes.push('工作集已装载，本次直接复用（不卸载、不重拷）：为免重新装载，保留量按当前可用余量收紧到 ' + gb(ld.reserve_effective) + ' GiB（配置 ' + gb(s.reserve_gb * 1073741824) + ' GiB，最低 4 GiB）。');
+    if (state === 'ram_failed') notes.push('RAM 已装载但渲染失败（exit ' + esc(ld.exit_code) + '）；基线未更新，请查看任务日志。');
+    if (state === 'stage_failed' || state === 'post_mount_low_memory' || state === 'pre_start_error') notes.push('本次已回退磁盘：' + esc(ld.why || ''));
+    if (state === 'disabled') notes.push('RAM 权重缓存已关闭；启用后才会尝试装载。');
+    if (state === 'unloaded') notes.push('工作集已手动卸载；下次同配置会重新装载。');
     if (document.activeElement !== $('rwPlanSel')) optionsFill('rwPlanSel', s.plan);
     if (document.activeElement !== $('rwRootInput')) $('rwRootInput').value = s.mount_root || '';
     if (document.activeElement !== $('rwReserveInput')) $('rwReserveInput').value = (s.reserve_source === 'custom') ? (Number(s.reserve_gb) || 0) : '';
     $('rwNote').textContent = notes.join('\n') || '策略：只有装得下理论卷大小 + 实测峰值 + 保留量，才会把权重放到内存盘。';
-    badge(s.enabled ? (ws.valid ? '已装载' : '已启用') : '关闭', s.enabled ? (ws.valid ? 'ok' : 'warn') : 'off');
+    var badgeTxt = '关闭', badgeCls = 'off';
+    if (s.enabled) {
+      if (wsValid) { badgeTxt = '已装载'; badgeCls = 'ok'; }
+      else if (state === 'ram_failed' || state === 'calibration_failed') { badgeTxt = '上次失败'; badgeCls = 'warn'; }
+      else if (cur > 0) { badgeTxt = '就绪'; badgeCls = 'ok'; }
+      else if (leg > 0) { badgeTxt = '待重校准'; badgeCls = 'warn'; }
+      else { badgeTxt = '待校准'; badgeCls = 'warn'; }
+    }
+    badge(badgeTxt, badgeCls);
     $('rwEnableBtn').textContent = s.enabled ? '关闭' : '启用';
     $('rwEnableBtn').disabled = !!s.busy;
     $('rwUnloadBtn').disabled = !!s.busy || !ws.present;

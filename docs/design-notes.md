@@ -11,7 +11,10 @@ The add-on is a Studio extension, not a tela engine change:
 
 - `studio/ram_weights.py` is copied into the Studio package.
 - `studio/app.py` gets a capture block and an install block before its
-  `if __name__ == "__main__":` guard.
+  final `if __name__ == "__main__": main()` guard. Studio v0.5.1 also has an
+  early bootstrap guard (`if __name__ == "__main__": sys.modules[...]`) near
+  the top; the installer must skip it, because hooks inserted there run before
+  `TaskManager` exists and silently do nothing.
 - `capture_native` stores the original `TaskManager.run_cmd`.
 - The wrapper only considers `tela render` commands. It rewrites explicit
   `--checkpoint` / `--text-encoder` arguments and leaves everything else
@@ -19,21 +22,45 @@ The add-on is a Studio extension, not a tela engine change:
 
 ## 2. First-run calibration and history
 
-`choose_plan` has no baseline to use for a new command signature. It must send
-the first run to the original disk paths. A background sampler watches the
-new `tela.exe` process and records:
+`choose_plan` has no baseline to use for a new model family. It must send the
+first run to the original disk paths. A background sampler watches the new
+`tela.exe` process and records:
 
 - private working-set peak;
 - working-set peak;
 - shared working-set peak;
 - commit peak.
 
-The measurements are persisted in `logs\ram-weights-history.json`. The
-signature is a SHA-256 of a normalized argument vector; prompts, negative
-prompts, seed and output path are removed, while model identifiers, quant
-settings, LoRA and other model-affecting arguments and input paths remain.
-While the signature intentionally ignores prompt/seed, changing the rest of
-the model pipeline can require recalibration.
+The measurements are persisted in `logs\ram-weights-history.json` together
+with a model-family key and a payload descriptor.
+
+- **Model family** (`family_key`): runtime/exe identity + model files +
+  normalised argv, with payload flags (`--ref`, `--ref-mask`, `--first-frame`,
+  `--last-frame`, `--canvas`, `--mask`, `--control*`, `-i`/`--input`,
+  `--size`, `--frames`, `--duration`, `--audio`) and sampling-schedule flags
+  (`--steps`, `--sampler`, `--knots`, `--shift`) replaced by placeholders.
+  Model identifiers, quantisation, LoRA, CUDA graph, VRAM budget,
+  latent-upscaler model/scale, pixel upscaler, refmods and spark settings
+  stay in the family key.
+- **Payload envelope** (`payload_descriptor`): width/height, frames,
+  pixel-frames, reference-image pixels, latent-upscaler scale and audio mode.
+  A guide's frames are the generated frames, not the trimmed output frames.
+- **Exact signature v2**: additionally ignores prompts, negative prompts,
+  seeds, output paths and per-run scratch files (swap guide, inpaint padding,
+  storyboard JSON, stage2_tmp, etc.). It is used for exact hits; family
+  baselines cover payload differences.
+
+`choose_family_baseline` covers a payload when its frames and pixel-frames are
+within 5% of a baseline and reference-image pixels within 10%; excess inside
+that tolerance adds a 1.5× peak uplift. Same-audio baselines are preferred;
+if only a different audio mode covers the payload, 1 GiB is added. The
+adjusted worst peak becomes the conservative planner input. A payload outside
+every envelope calibrates from disk once and extends the family.
+
+Baselines recorded by v0.1.0 (no `signature_version`) are kept for audit and
+are not matched. Local v2 baselines can be enriched with family/payload
+metadata through the optional `logs\ram-weights-enrichment.json` file; it is
+local migration data and is not shipped in the release.
 
 The planner's non-reclaimable term is the private WS peak. Shared
 file-backing is recorded for diagnostics but is not treated as a hard
@@ -51,6 +78,17 @@ plus a commit-headroom check. `reserve` is `ram_weights_reserve_gb` when
 nonzero, otherwise automatic 12.5% of total host RAM, with a 4 GiB minimum.
 An external/pre-mounted volume is never mounted or unmounted by this add-on;
 it is treated as already allocated and only its free space is checked.
+
+When the current working set is already mounted and exactly matches the
+candidate files, the planner does not charge the volume again. It may reduce
+the effective reserve by at most 1 GiB, never below the 4 GiB minimum:
+`reserve_eff = min(reserve, host_available - peak)`, accepted when
+`host_available - peak >= max(4 GiB, reserve - 1 GiB)`. This was added after
+the real full-length run: after staging, host-available fell from 48.3 GiB to
+21.7 GiB, so a fresh 8 GiB reserve would have rejected `both` by about 0.6 GiB
+and unnecessarily downgraded or recopied. `Plan.available_before` uses
+`host_available + current volume` for this reuse case so the panel ledger
+still adds up.
 
 `auto` tries `both`, then `te`, then `dit`. `both`, `te` and `dit` request
 that single candidate. Missing baseline, provider error, an unhealthy plan or
@@ -136,22 +174,28 @@ installer:
 1. validates the target Studio tree and preflight-compiles the generated
    `app.py` before writing;
 2. copies the module and helper scripts;
-3. inserts the hooks before the main guard and installs the RAM wrapper;
-4. inserts the RAM chip and panel;
+3. inserts the hooks before the final `main()` guard and installs the RAM
+   wrapper (the early v0.5.1 bootstrap guard is skipped);
+4. inserts the RAM chip and panel, or replaces a previous release's chip/panel
+   in place (upgrade from v0.1.0);
 5. creates `_backup\tela-ram-weights-<timestamp>\`;
 6. does not write `studio_config.json`, does not install OSFMount and does not
    register the helper task;
-7. with `--with-tests`, copies the three self-tests into Studio's `scripts`.
+7. with `--with-tests`, copies the four self-tests into Studio's `scripts`
+   (three Python plus one Node fake-DOM panel test).
 
 `install.py --uninstall` removes the injected blocks, chip, panel, module and
-the copied tests (when they still match the package). It leaves the helper
-scripts so the separate helper uninstaller can run.
+the copied tests (when they still match the package). Panel/chip removal is
+marker-based, so it also removes a v0.1.0 UI; blank-line padding added by the
+installer is consumed, restoring `app.py` and `index.html` byte-for-byte. It
+leaves the helper scripts so the separate helper uninstaller can run.
 
-In a clean Tela-H3-Studio v0.4.15 tree, the installed self-tests reported
-26/26, 2/2 and 5/5; the installer's pure-function tests passed 3/3. Those
-tests exercise the app wrapper and helper protocol. The RAM UI insertion was
-checked with an inline-JS syntax pass and a real headless-browser panel
-capture; there is no automated browser UI test.
+In a clean Tela-H3-Studio v0.5.1 tree, the installed self-tests reported
+58/58 (unit), 2/2 (helper), 10/10 (native hook) and 5/5 (Node fake-DOM panel);
+the installer's pure-function tests passed 6/6. Uninstall was checked to
+restore the clean `app.py` / `index.html` byte-for-byte. The panel test uses a
+fake DOM, not a real browser; the real UI was verified manually with the
+production Studio and a live full-length task.
 
 ## 8. Deliberate release boundaries
 

@@ -53,10 +53,13 @@ class FakeTask:
 
 
 class FakeApp:
-    def __init__(self, cfg: dict) -> None:
+    def __init__(self, cfg: dict, io_dir: Path | None = None,
+                 media_meta: dict[str, dict] | None = None) -> None:
         self.cfg = cfg
         self.saved = None
         self.TASKS = FakeTask()
+        self.io_dir = io_dir
+        self.media_meta = media_meta or {}
 
     def load_config(self):
         return dict(self.cfg)
@@ -64,6 +67,14 @@ class FakeApp:
     def save_config(self, cfg):
         self.saved = dict(cfg)
         self.cfg = dict(cfg)
+
+    def _safe_tela_io_dir(self):
+        if self.io_dir is None:
+            raise AttributeError("_safe_tela_io_dir")
+        return self.io_dir
+
+    def probe_media_file(self, path):
+        return dict(self.media_meta.get(Path(path).name, {}))
 
     def __getattr__(self, name):
         raise AttributeError(name)
@@ -73,6 +84,7 @@ def main() -> int:
     global PASS, FAIL
     tmp = Path(tempfile.mkdtemp(prefix="tela-ram-weights-selftest-"))
     rw.LOG_FILE = tmp / "logs" / "ram-weights.log"
+    rw.ENRICHMENT_FILE = tmp / "logs" / "no-enrichment.json"
     # The hook tests exercise the native branch with a fake app.  Do not let
     # them touch a real warm daemon that may be running on the test machine.
     rw._stop_warm_daemon = lambda: None
@@ -136,6 +148,106 @@ def main() -> int:
         refs2, _ = rw.collect_model_refs(cmd2, cfg, None, ROOT)
         sig2 = rw.command_signature(cmd2, refs2, cfg, fake)
         check("signature ignores prompt/seed/output", sig1 == sig2)
+
+        # Per-run scratch paths must never create a new baseline:
+        # swap guide videos, inpaint padding clips, storyboard JSON, etc.
+        io_dir = tmp / "io-cache"
+        io_dir.mkdir()
+        guides = [f"guide_1215_10000{i}_abcdef_in.mp4" for i in (1, 2)]
+        meta = {g: {"duration": 5.17, "nb_frames": 124, "width": 1408, "height": 1056, "fps": 24.0}
+                for g in guides}
+        for g in guides:
+            (io_dir / g).write_bytes(b"guide-video")
+        fake_io = FakeApp(cfg, io_dir=io_dir, media_meta=meta)
+        base = list(cmd) + ["--ref", str(io_dir / guides[0])]
+        refs_io, _ = rw.collect_model_refs(base, cfg, None, ROOT)
+        sig_a = rw.command_signature(base, refs_io, cfg, fake_io)
+        alt = list(cmd) + ["--ref", str(io_dir / guides[1])]
+        alt[alt.index("--prompt") + 1] = "different prompt"
+        alt[alt.index("--seed") + 1] = "77"
+        alt[alt.index("-o") + 1] = str(tmp / "other-out.mp4")
+        refs_alt, _ = rw.collect_model_refs(alt, cfg, None, ROOT)
+        sig_b = rw.command_signature(alt, refs_alt, cfg, fake_io)
+        check("signature ignores per-run swap guide temp name", sig_a == sig_b,
+              f"{sig_a} != {sig_b}")
+        norm_a = rw._normalized_command(base, app=fake_io)
+        check("guide temp normalized to media descriptor",
+              "@ephemeral:guide:5.17s:124f:1408x1056" in norm_a, repr(norm_a))
+        eq_base = [str(ROOT / "bin" / "tela.exe"), "render",
+                   f"--ref={io_dir / guides[0]}"]
+        check("--ref=<temp> equals form normalized",
+              any(t.endswith("@ephemeral:guide:5.17s:124f:1408x1056")
+                  for t in rw._normalized_command(eq_base, app=fake_io)),
+              repr(rw._normalized_command(eq_base, app=fake_io)))
+        # Stable user reference paths outside the io dir must stay distinct so
+        # changing a real reference image still creates a new baseline.
+        u1 = list(cmd) + ["--ref", str(tmp / "user-ref-a.png")]
+        u2 = list(cmd) + ["--ref", str(tmp / "user-ref-b.png")]
+        r1, _ = rw.collect_model_refs(u1, cfg, None, ROOT)
+        r2, _ = rw.collect_model_refs(u2, cfg, None, ROOT)
+        check("different stable user reference paths create distinct baselines",
+              rw.command_signature(u1, r1, cfg, fake_io) != rw.command_signature(u2, r2, cfg, fake_io))
+        # A different clip length/size still creates a distinct baseline.
+        extra_guide = "guide_1215_100009_999999_in.mp4"
+        (io_dir / extra_guide).write_bytes(b"short-guide")
+        fake_io.media_meta[extra_guide] = {"duration": 3.04, "nb_frames": 73,
+                                           "width": 1632, "height": 928, "fps": 24.0}
+        short = list(cmd) + ["--ref", str(io_dir / extra_guide)]
+        refs_short, _ = rw.collect_model_refs(short, cfg, None, ROOT)
+        check("different clip length/size creates a distinct baseline",
+              rw.command_signature(short, refs_short, cfg, fake_io) != sig_a)
+        # inpaint padding files: random names, stable media descriptor.
+        fake_io.media_meta["inpaint_canvas_1215_100000_abc123.mp4"] = {
+            "duration": 10.42, "nb_frames": 250, "width": 1280, "height": 720, "fps": 24.0}
+        fake_io.media_meta["inpaint_mask_1215_100000_def456.mp4"] = {
+            "duration": 10.42, "nb_frames": 250, "width": 1280, "height": 720, "fps": 24.0}
+        for f in list(fake_io.media_meta):
+            if f.startswith("inpaint_"):
+                (io_dir / f).write_bytes(b"inpaint")
+        cmd_inp = [str(ROOT / "bin" / "tela.exe"), "render", "--checkpoint", "ckpt.safetensors",
+                   "--canvas", str(io_dir / "inpaint_canvas_1215_100000_abc123.mp4"),
+                   "--mask", str(io_dir / "inpaint_mask_1215_100000_def456.mp4") + ":invert:grow=2"]
+        norm_inp = rw._normalized_command(cmd_inp, app=fake_io)
+        check("inpaint padding temp normalized",
+              "@ephemeral:inpaint-canvas:10.42s:250f:1280x720" in norm_inp
+              and "@ephemeral:inpaint-mask:10.42s:250f:1280x720:invert:grow=2" in norm_inp,
+              repr(norm_inp))
+        # Chained post-upscale pass 2 receives -i <out>_stage2_tmp.mp4 (outside
+        # the io dir); standalone SeedVR2 embeds a resolved random :seed=N.
+        stage2 = tmp / "outputs" / "videos" / "vid_1215_100000_5.2s_928x544_stage2_tmp.mp4"
+        stage2.parent.mkdir(parents=True, exist_ok=True)
+        stage2.write_bytes(b"stage2")
+        fake_io.media_meta[stage2.name] = {"duration": 5.17, "nb_frames": 124,
+                                           "width": 928, "height": 544, "fps": 24.0}
+        cmd_s2 = [str(ROOT / "bin" / "tela.exe"), "render", "-i", str(stage2),
+                  "--upscaler", "seedvr2-3b:seed=12345"]
+        norm_s2 = rw._normalized_command(cmd_s2, app=fake_io)
+        check("chained pass-2 -i stage2 temp normalized",
+              "@ephemeral:stage2:5.17s:124f:928x544" in norm_s2, repr(norm_s2))
+        check("standalone upscaler random seed stripped",
+              "seed=12345" not in " ".join(norm_s2) and "seedvr2-3b" in norm_s2, repr(norm_s2))
+        # Storyboard JSON: prompts/seeds/random file name ignored, timing kept.
+        shots_obj = [
+            {"prompt": "p1", "seed": 1, "seconds": 5, "ref": "a.png"},
+            {"prompt": "p2", "seed": 2, "seconds": 3, "ref": "b.png", "chain": True},
+        ]
+        s0 = io_dir / "vid_1215_100000_111111_aaaaaa_shots.json"
+        s1 = io_dir / "vid_1215_100001_222222_bbbbbb_shots.json"
+        s2 = io_dir / "vid_1215_100002_333333_cccccc_shots.json"
+        s0.write_text(json.dumps({"shots": shots_obj}), encoding="utf-8")
+        s1.write_text(json.dumps({"shots": [dict(x, prompt="changed", seed=99) for x in shots_obj]}),
+                      encoding="utf-8")
+        s2.write_text(json.dumps({"shots": [dict(shots_obj[0], seconds=6), shots_obj[1]]}),
+                      encoding="utf-8")
+        sh_cmd = [str(ROOT / "bin" / "tela.exe"), "render", "--checkpoint", "ckpt.safetensors",
+                  "--shots", "@" + str(s0)]
+        n0 = rw._normalized_command(sh_cmd, app=fake_io)
+        n1 = rw._normalized_command(sh_cmd[:5] + ["@" + str(s1)], app=fake_io)
+        n2 = rw._normalized_command(sh_cmd[:5] + ["@" + str(s2)], app=fake_io)
+        check("storyboard temp name/prompt/seed ignored",
+              n0 == n1 and n0[-1].startswith("@ephemeral:shots:"), f"{n0[-1]} vs {n1[-1]}")
+        check("storyboard timing change is a distinct baseline", n0 != n2)
+
         rw_cmd = rw._rewrite_render_command(cmd, {
             "checkpoint": r"R:\tela_ram_weights\diffusion_models\ckpt.safetensors",
             "text_encoder": r"R:\tela_ram_weights\text_encoders\te.safetensors",
@@ -175,6 +287,53 @@ def main() -> int:
                                                   host=h10,
                                                   current_state=None, provider_kind="managed")
         check("forced TE plan", bool(plan_forced) and plan_forced.mode == "te")
+
+        # A workspace that is already staged is not re-charged/re-copied when
+        # host memory moved by a few hundred MiB: reuse may give up at most
+        # _LOADED_REUSE_TOLERANCE (1 GiB) of the reserve, never below 4 GiB.
+        loaded_refs, _ = rw.collect_model_refs(cmd, cfg, None, ROOT)
+        loaded_vol = rw._volume_bytes(loaded_refs)
+        loaded_state = {
+            "provider_kind": "managed",
+            "root": str(tmp / "loaded-root"),
+            "volume_bytes": loaded_vol,
+            "files": [
+                {
+                    "role": r["role"], "name": r["name"],
+                    "source_path": r["path"], "source_size": r["size"],
+                    "source_mtime_ns": r["mtime_ns"], "ram_path": r["path"],
+                }
+                for r in loaded_refs
+            ],
+        }
+        loaded_peak = 100 * MIB
+        loaded_reserve = 8 * GIB  # auto = total/8
+        host_loaded = rw.HostMemory(64 * GIB, loaded_peak + 7 * GIB + 512 * MIB,
+                                    10 * GIB, 200 * GIB)
+        plan_loaded, diag_loaded = rw.choose_plan(
+            cfg, cmd, loaded_refs, None, history_entry=hist, host=host_loaded,
+            current_state=loaded_state, provider_kind="managed",
+        )
+        check("loaded workspace reuses with <=1 GiB reserve tolerance",
+              bool(plan_loaded) and plan_loaded.mode == "both"
+              and plan_loaded.reserve_bytes == int(host_loaded.available_bytes - loaded_peak)
+              and int(diag_loaded.get("reserve_effective") or 0) == plan_loaded.reserve_bytes
+              and diag_loaded.get("loaded_reuse") is True,
+              f"plan={getattr(plan_loaded, 'mode', None)} reserve={getattr(plan_loaded, 'reserve_bytes', None)} diag={diag_loaded.get('loaded_reuse')}")
+        plan_noload, _ = rw.choose_plan(
+            cfg, cmd, loaded_refs, None, history_entry=hist, host=host_loaded,
+            current_state=None, provider_kind="managed",
+        )
+        check("same memory without a loaded workspace is rejected",
+              plan_noload is None, f"plan={getattr(plan_noload, 'mode', None)}")
+        host_too_low = rw.HostMemory(64 * GIB, loaded_peak + 6 * GIB + 512 * MIB,
+                                     10 * GIB, 200 * GIB)
+        plan_low, _ = rw.choose_plan(
+            cfg, cmd, loaded_refs, None, history_entry=hist, host=host_too_low,
+            current_state=loaded_state, provider_kind="managed",
+        )
+        check("loaded reuse never drops below the 4 GiB reserve floor",
+              plan_low is None, f"plan={getattr(plan_low, 'mode', None)}")
 
         # text=int4 with a generated cache must not be advertised as a source-file win
         cfg_int4 = dict(cfg, text_quant="int4")
@@ -232,6 +391,44 @@ def main() -> int:
         check("working set cleaned", rw._state_load() is None and
               not (ramroot / rw._STAGE_SUBDIR).exists())
 
+        # A staging failure after mount must unmount the RAM volume instead of
+        # leaving the full-size volume reserved.
+        class FailProvider:
+            kind = "managed"
+            preallocated = False
+
+            def __init__(self, root):
+                self.root = Path(root)
+                self.unmounted = 0
+
+            def mount(self, size_bytes):
+                return rw.ProviderStatus(True, "managed", root=str(self.root), mounted=True,
+                                         volume_bytes=int(size_bytes), free_bytes=None,
+                                         label="TelaRamWeights")
+
+            def unmount(self):
+                self.unmounted += 1
+
+        fail_root = tmp / "fail-ram"
+        fail_root.mkdir()
+        (fail_root / rw._STAGE_SUBDIR).write_bytes(b"blocker")
+        fp = FailProvider(fail_root)
+        fp_plan = rw.Plan(
+            mode="te",
+            files=[{"role": "text_encoder", "name": "te.safetensors", "path": str(te),
+                    "size": te.stat().st_size}],
+            volume_bytes=te.stat().st_size + 1024, measured_peak=1, commit_peak=1,
+            reserve_bytes=1, reason="ok", available_before=1, available_after=1,
+            provider_kind="managed",
+        )
+        raised = False
+        try:
+            rw._stage_files(fp_plan, fp, FakeTask())
+        except Exception:
+            raised = True
+        check("staging failure after mount unmounts the RAM volume",
+              raised and fp.unmounted == 1, f"raised={raised} unmounted={fp.unmounted}")
+
         # Copy helper smoke test
         src = tmp / "copysrc.bin"
         dst = tmp / "copydst.bin"
@@ -254,6 +451,232 @@ def main() -> int:
         peak = mon.stop()
         check("process monitor records private WS peak", peak.get("samples", 0) > 0 and
               peak.get("private_ws_peak", 0) > 80 * MIB, repr(peak))
+
+        # ---- model-family / payload-envelope reuse --------------------------
+        famdir = tmp / "family"
+        famdir.mkdir()
+        famroot = tmp / "family-ram"
+        famroot.mkdir()
+        fam_io = tmp / "family-io"
+        fam_io.mkdir()
+        img = fam_io / "ref.png"
+        img.write_bytes(b"ref-image")
+        guide_a = fam_io / "guide_1216_100001_aaaaaa_in.mp4"
+        guide_b = fam_io / "guide_1216_100002_bbbbbb_in.mp4"
+        guide_c = fam_io / "guide_1216_100003_cccccc_in.mp4"
+        guide_gen = fam_io / "guide_1216_100004_dddddd_in.mp4"
+        for g in (guide_a, guide_b, guide_c, guide_gen):
+            g.write_bytes(b"guide")
+        fam_meta = {
+            img.name: {"width": 2560, "height": 2048, "nb_frames": 0, "duration": 0.0, "fps": 24.0},
+            guide_a.name: {"width": 1408, "height": 1056, "nb_frames": 158, "duration": 6.58, "fps": 24.0},
+            guide_b.name: {"width": 1632, "height": 928, "nb_frames": 141, "duration": 5.88, "fps": 24.0},
+            guide_c.name: {"width": 1408, "height": 1056, "nb_frames": 200, "duration": 8.33, "fps": 24.0},
+            guide_gen.name: {"width": 1632, "height": 928, "nb_frames": 141, "duration": 5.88, "fps": 24.0},
+        }
+        fam_app = FakeApp(cfg, io_dir=fam_io, media_meta=fam_meta)
+        rw._APP = fam_app
+        rw.HISTORY_FILE = famdir / "history.json"
+        rw.STATE_FILE = famdir / "state.json"
+        rw.ENRICHMENT_FILE = famdir / "no-enrichment.json"
+        rw._HISTORY_CACHE = None
+        rw._STATE_CACHE = None
+        cfg_fam = dict(cfg, ram_weights_mount_root=str(famroot), ram_weights_reserve_gb=4.0)
+        fam_app.cfg = cfg_fam
+
+        def fam_cmd(guide, size, audio="forced", seed=1, out="out.mp4", steps=None):
+            c = [str(ROOT / "bin" / "tela.exe"), "render",
+                 "--models", str(models), "--checkpoint", "ckpt.safetensors",
+                 "--text-encoder", "te.safetensors",
+                 "--ref", str(img), "--ref", str(guide), "--size", size, "--audio", audio,
+                 "--seed", str(seed), "-o", str(tmp / out),
+                 "--latent-upscaler", "up.safetensors:denoise=0.45:x1.5"]
+            if steps is not None:
+                c += ["--steps", str(steps)]
+            return c
+
+        base_cmd = fam_cmd(guide_a, "1408x1056", seed=11, out="a.mp4")
+        base_refs, _ = rw.collect_model_refs(base_cmd, cfg_fam, None, ROOT)
+        base_sig = rw.command_signature(base_cmd, base_refs, cfg_fam, fam_app)
+        base_family = rw.family_key(base_cmd, base_refs, cfg_fam, fam_app)
+        base_payload = rw.payload_descriptor(base_cmd, app=fam_app)
+        check("payload descriptor has frames/size/audio",
+              base_payload.get("frames") == 158 and base_payload.get("width") == 1408
+              and base_payload.get("audio") == "forced"
+              and base_payload.get("pixel_frames") == 1408 * 1056 * 158,
+              repr(base_payload))
+        rw.record_measurement(
+            base_sig,
+            {"private_ws_peak": 100 * MIB, "commit_peak": 500 * MIB, "ws_peak": 150 * MIB,
+             "shared_ws_peak": 50 * MIB, "samples": 5},
+            base_refs, "disk", family=base_family, payload=base_payload,
+        )
+        stored = rw._load_history().get(base_sig) or {}
+        check("record_measurement stores family and payload",
+              stored.get("family") == base_family and stored.get("payload", {}).get("frames") == 158,
+              repr(stored))
+
+        alt_cmd = fam_cmd(guide_b, "1632x928", seed=22, out="b.mp4")
+        alt_refs, _ = rw.collect_model_refs(alt_cmd, cfg_fam, None, ROOT)
+        alt_family = rw.family_key(alt_cmd, alt_refs, cfg_fam, fam_app)
+        alt_payload = rw.payload_descriptor(alt_cmd, app=fam_app)
+        check("new media/size/seed keeps the same model family",
+              alt_family == base_family
+              and rw.command_signature(alt_cmd, alt_refs, cfg_fam, fam_app) != base_sig,
+              f"{alt_family[:12]} vs {base_family[:12]}")
+        info = rw.choose_family_baseline(rw._load_history(), alt_family, alt_payload)
+        check("family envelope covers smaller/equal payload",
+              bool(info) and info.get("baselines") == 1 and info.get("peak") == 100 * MIB
+              and not info.get("audio_uplift"), repr(info))
+        prep = rw.prepare_command(FakeTask(), list(alt_cmd), ROOT, None, cfg_fam)
+        check("prepare loads RAM from family baseline without exact match",
+              bool(prep.plan) and prep.plan.mode == "both"
+              and (prep.diag or {}).get("match") == "family"
+              and "tela_ram_weights" in prep.cmd[prep.cmd.index("--checkpoint") + 1],
+              f"plan={getattr(prep.plan, 'mode', None)} match={(prep.diag or {}).get('match')}")
+        rw._release_state(rw._state_load(), cfg_fam)
+        rw._STATE_CACHE = None
+
+        big_cmd = fam_cmd(guide_c, "1408x1056", seed=33, out="c.mp4")
+        big_refs, _ = rw.collect_model_refs(big_cmd, cfg_fam, None, ROOT)
+        big_payload = rw.payload_descriptor(big_cmd, app=fam_app)
+        check("larger payload is not covered by family envelope",
+              rw.choose_family_baseline(rw._load_history(), base_family, big_payload) is None,
+              rw._payload_summary(big_payload))
+        prep_big = rw.prepare_command(FakeTask(), list(big_cmd), ROOT, None, cfg_fam)
+        reason_big = str(prep_big.reason or "")
+        check("larger payload calibrates on disk and explains envelope miss",
+              prep_big.plan is None and (prep_big.diag or {}).get("calibration") is True
+              and "超出" in reason_big and "包络" in reason_big,
+              reason_big)
+
+        gen_cmd = fam_cmd(guide_gen, "1632x928", audio="generate", seed=44, out="gen.mp4")
+        gen_refs, _ = rw.collect_model_refs(gen_cmd, cfg_fam, None, ROOT)
+        gen_payload = rw.payload_descriptor(gen_cmd, app=fam_app)
+        info_gen = rw.choose_family_baseline(rw._load_history(), base_family, gen_payload)
+        check("cross-audio family reuse adds 1 GiB uplift",
+              bool(info_gen) and info_gen.get("audio_uplift") is True
+              and info_gen.get("peak") == 100 * MIB + rw._FAMILY_AUDIO_UPLIFT,
+              repr(info_gen))
+        check("cross-audio baseline keeps the same family",
+              rw.family_key(gen_cmd, gen_refs, cfg_fam, fam_app) == base_family)
+
+        up_cmd = fam_cmd(guide_b, "1632x928", seed=55, out="up.mp4")
+        up_cmd[up_cmd.index("--latent-upscaler") + 1] = "up.safetensors:denoise=0.45:x2.0"
+        up_refs, _ = rw.collect_model_refs(up_cmd, cfg_fam, None, ROOT)
+        check("latent upscaler change starts a new family",
+              rw.family_key(up_cmd, up_refs, cfg_fam, fam_app) != base_family)
+        step_cmd = fam_cmd(guide_b, "1632x928", seed=66, out="step.mp4", steps=9)
+        step_refs, _ = rw.collect_model_refs(step_cmd, cfg_fam, None, ROOT)
+        check("steps changes stay in the same family",
+              rw.family_key(step_cmd, step_refs, cfg_fam, fam_app) == base_family)
+
+        st = rw._ui_status()
+        check("status counts families and exact-only baselines",
+              int(st.get("history_current") or 0) == 1 and int(st.get("history_families") or 0) == 1
+              and int(st.get("history_exact_only") or 0) == 0,
+              repr({k: st.get(k) for k in ("history_current", "history_families", "history_exact_only")}))
+        rw._APP = fake
+
+        # Legacy baseline migration: re-key through a mapping file, merge, and
+        # stay idempotent across reloads.
+        mig_dir = tmp / "migration"
+        mig_dir.mkdir()
+        old_sig = "1" * 64
+        new_sig = "2" * 64
+        mig_hist = mig_dir / "history.json"
+        mig_hist.write_text(json.dumps({old_sig: {
+            "signature": old_sig, "private_ws_peak": 123, "ws_peak": 456,
+            "shared_ws_peak": 7, "commit_peak": 890, "samples": 7, "observations": 1,
+            "updated_at": 100.0, "models": [], "note": "disk"}}), encoding="utf-8")
+        mig_map = mig_dir / "migrations.json"
+        mig_map.write_text(json.dumps({"version": rw.SIGNATURE_VERSION,
+                                       "mappings": {old_sig: {"new_signature": new_sig}}}),
+                           encoding="utf-8")
+        rw.HISTORY_FILE = mig_hist
+        rw.MIGRATIONS_FILE = mig_map
+        rw._HISTORY_CACHE = None
+        mh = rw._load_history()
+        check("legacy baseline migrated to canonical key",
+              old_sig not in mh and isinstance(mh.get(new_sig), dict)
+              and mh[new_sig].get("samples") == 7
+              and mh[new_sig].get("private_ws_peak") == 123
+              and mh[new_sig].get("signature_version") == rw.SIGNATURE_VERSION,
+              repr(mh))
+        rw._HISTORY_CACHE = None
+        mh2 = rw._load_history()
+        check("baseline migration is idempotent",
+              mh2[new_sig].get("samples") == 7
+              and (mig_dir / "history.pre-migration.json").is_file(),
+              repr(mh2))
+        # A mapping written for another signature version must not be applied.
+        old_sig2 = "3" * 64
+        new_sig2 = "4" * 64
+        bad_hist = mig_dir / "history-v1.json"
+        bad_map = mig_dir / "migrations-v1.json"
+        bad_hist.write_text(json.dumps({old_sig2: {
+            "signature": old_sig2, "private_ws_peak": 5, "ws_peak": 6,
+            "shared_ws_peak": 7, "commit_peak": 8, "samples": 1, "observations": 1,
+            "updated_at": 1.0, "models": [], "note": "disk"}}), encoding="utf-8")
+        bad_map.write_text(json.dumps({"version": 1, "mappings": {old_sig2: {"new_signature": new_sig2}}}),
+                           encoding="utf-8")
+        rw.HISTORY_FILE = bad_hist
+        rw.MIGRATIONS_FILE = bad_map
+        rw._HISTORY_CACHE = None
+        bh = rw._load_history()
+        check("migration version mismatch is ignored", old_sig2 in bh and new_sig2 not in bh,
+              repr(bh))
+        rw.MIGRATIONS_FILE = tmp / "logs" / "no-migrations.json"
+
+        # One-off enrichment attaches family/payload metadata to old v2 entries.
+        enr_hist = mig_dir / "enrich-history.json"
+        enr_file = mig_dir / "enrichment.json"
+        enr_sig = "5" * 64
+        enr_family = "f" * 64
+        enr_payload = {
+            "v": rw.PAYLOAD_VERSION, "width": 1408, "height": 1056, "frames": 158,
+            "pixel_frames": 1408 * 1056 * 158, "ref_pixels": 7602176, "scale": 1.5,
+            "scaled_pixel_frames": 528574464, "audio": "forced", "complete": True,
+        }
+        enr_hist.write_text(json.dumps({enr_sig: {
+            "signature": enr_sig, "signature_version": rw.SIGNATURE_VERSION,
+            "private_ws_peak": 111, "commit_peak": 222, "samples": 1, "observations": 1,
+            "updated_at": 1.0, "models": [], "note": "disk"}}), encoding="utf-8")
+        enr_file.write_text(json.dumps({
+            "family_version": rw.FAMILY_VERSION,
+            "entries": {enr_sig: {"family": enr_family, "payload": enr_payload}},
+        }), encoding="utf-8")
+        rw.HISTORY_FILE = enr_hist
+        rw.ENRICHMENT_FILE = enr_file
+        rw._HISTORY_CACHE = None
+        eh = rw._load_history()
+        check("enrichment attaches family/payload without changing peaks",
+              eh[enr_sig].get("family") == enr_family
+              and eh[enr_sig].get("payload", {}).get("frames") == 158
+              and eh[enr_sig].get("private_ws_peak") == 111,
+              repr(eh.get(enr_sig)))
+        rw._HISTORY_CACHE = None
+        eh2 = rw._load_history()
+        check("enrichment is idempotent and backs up history",
+              eh2[enr_sig].get("payload", {}).get("frames") == 158
+              and (mig_dir / "enrich-history.pre-enrichment.json").is_file(),
+              repr(eh2.get(enr_sig)))
+        bad_enr = mig_dir / "enrichment-bad.json"
+        bad_enr.write_text(json.dumps({"family_version": 999,
+                                       "entries": {enr_sig: {"family": "x" * 64}}}),
+                           encoding="utf-8")
+        enr_hist2 = mig_dir / "enrich-history-2.json"
+        enr_hist2.write_text(json.dumps({enr_sig: {
+            "signature": enr_sig, "signature_version": rw.SIGNATURE_VERSION,
+            "private_ws_peak": 1, "commit_peak": 1, "samples": 1, "observations": 1,
+            "updated_at": 1.0, "models": [], "note": "disk"}}), encoding="utf-8")
+        rw.HISTORY_FILE = enr_hist2
+        rw.ENRICHMENT_FILE = bad_enr
+        rw._HISTORY_CACHE = None
+        eh3 = rw._load_history()
+        check("enrichment version mismatch is ignored", "family" not in eh3[enr_sig],
+              repr(eh3.get(enr_sig)))
+        rw.ENRICHMENT_FILE = tmp / "logs" / "no-enrichment.json"
 
         # API/config shape smoke (no FastAPI)
         rw.STATE_FILE = tmp / "logs" / "state.json"

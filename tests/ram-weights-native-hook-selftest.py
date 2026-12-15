@@ -92,6 +92,7 @@ def main() -> int:
         "TELA_RAM_WEIGHTS_STATE_DIR": str(logs),
         "TELA_RAM_WEIGHTS_STATE_FILE": str(logs / "state.json"),
         "TELA_RAM_WEIGHTS_HISTORY_FILE": str(logs / "history.json"),
+        "TELA_RAM_WEIGHTS_ENRICHMENT_FILE": str(logs / "enrichment.json"),
         "TELA_RAM_WEIGHTS_LOG": str(logs / "ram-weights.log"),
         "TELA_RAM_HELPER_CONFIG": str(tmp / "no-helper.json"),
     }
@@ -132,6 +133,21 @@ def main() -> int:
         }
         rw._cfg = lambda: dict(cfg)
         rw._stop_warm_daemon = lambda: None
+        # Emulate Studio's per-run scratch directory: every run gets a fresh
+        # swap guide video name while the media shape stays the same.
+        io_dir = tmp / "io-cache"
+        io_dir.mkdir()
+        guide_meta = {"duration": 5.17, "nb_frames": 124, "width": 1408, "height": 1056, "fps": 24.0}
+        guide_meta_short = {"duration": 4.17, "nb_frames": 100, "width": 1408, "height": 1056, "fps": 24.0}
+        guides = [io_dir / f"guide_1215_00000{i}_abcdef_in.mp4" for i in (1, 2, 3)]
+        for g in guides:
+            g.write_bytes(b"fake-guide-video")
+        sa._safe_tela_io_dir = lambda: io_dir
+
+        def _probe(path):
+            return dict(guide_meta_short if Path(path).name == guides[2].name else guide_meta)
+
+        sa.probe_media_file = _probe
         arglog = tmp / "fake-tela-args.log"
         cmd = [
             str(fake), "render",
@@ -141,32 +157,83 @@ def main() -> int:
             "--quant", "text=w4a8",
             "--prompt", "hook test",
             "--seed", "1",
+            "--ref", str(guides[0]),
             "-o", str(tmp / "out.bin"),
             "--frames", "5",
         ]
+        cmd_next = list(cmd)
+        cmd_next[cmd_next.index("--prompt") + 1] = "hook test round 2"
+        cmd_next[cmd_next.index("--seed") + 1] = "2"
+        cmd_next[cmd_next.index("--ref") + 1] = str(guides[1])
+        cmd_next[cmd_next.index("-o") + 1] = str(tmp / "out2.bin")
+        cmd_family = list(cmd)
+        cmd_family[cmd_family.index("--prompt") + 1] = "hook test round 3, smaller payload"
+        cmd_family[cmd_family.index("--seed") + 1] = "3"
+        cmd_family[cmd_family.index("--ref") + 1] = str(guides[2])
+        cmd_family[cmd_family.index("-o") + 1] = str(tmp / "out3.bin")
         tm = sa.TaskManager()
         rc1 = tm.run_cmd(list(cmd), env={"FAKE_TELA_LOG": str(arglog), "FAKE_TELA_MB": "96"})
         time.sleep(0.2)
+        decision1 = dict(rw._LAST_DECISION)
         # The Studio render path normally enables the official CLI HUD parser.
-        # Exercise that flag on the RAM-rewritten invocation as well.
-        rc2 = tm.run_cmd(list(cmd), env={"FAKE_TELA_LOG": str(arglog), "FAKE_TELA_MB": "96"},
+        # Exercise that flag on the RAM-rewritten invocation as well.  This
+        # second run is the same config but gets a brand-new guide temp name.
+        rc2 = tm.run_cmd(list(cmd_next), env={"FAKE_TELA_LOG": str(arglog), "FAKE_TELA_MB": "96"},
                          capture_tela_hud=True)
+        decision2 = dict(rw._LAST_DECISION)
+        status_after2 = rw._ui_status()
+        # Third run: same model family / pipeline, but a different guide media
+        # shape (100f instead of 124f).  It has no exact signature baseline yet;
+        # the family envelope must reuse the first run's measured peak.
+        rc3 = tm.run_cmd(list(cmd_family), env={"FAKE_TELA_LOG": str(arglog), "FAKE_TELA_MB": "96"},
+                         capture_tela_hud=True)
+        decision3 = dict(rw._LAST_DECISION)
         lines = arglog.read_text(encoding="utf-8").splitlines() if arglog.exists() else []
         state = rw._state_load()
+        status_final = rw._ui_status()
         checks = [
-            ("both fake renders return 0", rc1 == 0 and rc2 == 0),
+            ("all fake renders return 0", rc1 == 0 and rc2 == 0 and rc3 == 0),
             ("first render runs from disk", len(lines) >= 2 and "tela_ram_weights" not in lines[0]),
             ("second render uses RAM staging paths", len(lines) >= 2 and "tela_ram_weights" in lines[1]),
+            ("first run reports calibration_recorded",
+             decision1.get("mode") == "baseline"
+             and decision1.get("state") == "calibration_recorded"
+             and decision1.get("recorded") is True,
+             f"after1 mode={decision1.get('mode')} state={decision1.get('state')}"),
+            ("second run reports ram_ok",
+             decision2.get("mode") == "both"
+             and decision2.get("state") == "ram_ok"
+             and decision2.get("ok") is True
+              and decision2.get("exit_code") == 0,
+              f"after2 mode={decision2.get('mode')} state={decision2.get('state')}"),
+            ("status reports one reusable baseline and no legacy",
+             int(status_after2.get("history_current") or 0) == 1
+             and int(status_after2.get("history_legacy") or 0) == 0,
+             f"current={status_after2.get('history_current')} legacy={status_after2.get('history_legacy')}"),
+            ("third render reuses same-family baseline without new calibration",
+             len(lines) >= 3 and "tela_ram_weights" in lines[2]
+             and decision3.get("mode") == "both"
+             and decision3.get("state") == "ram_ok"
+             and decision3.get("match") == "family",
+             f"after3 mode={decision3.get('mode')} state={decision3.get('state')} match={decision3.get('match')}"),
+            ("family reuse records the third exact baseline",
+             int(status_final.get("history_current") or 0) == 2
+             and int(status_final.get("history_families") or 0) == 1
+             and int(status_final.get("history_exact_only") or 0) == 0,
+             f"current={status_final.get('history_current')} families={status_final.get('history_families')}"),
             ("working set state persisted", bool(state) and len(state.get("files") or []) == 2),
             ("history recorded measured peak", any(int(e.get("private_ws_peak") or 0) > 0
                                                    for e in rw._load_history().values())),
         ]
         failed = 0
-        for name, ok in checks:
-            print(("PASS" if ok else "FAIL"), name)
+        for item in checks:
+            name, ok = item[0], item[1]
+            detail = item[2] if len(item) > 2 else ""
+            print(("PASS" if ok else "FAIL"), name, ("" if ok else detail))
             failed += (not ok)
         print("first argv:", lines[0] if lines else "(none)")
         print("second argv:", lines[1] if len(lines) > 1 else "(none)")
+        print("third argv:", lines[2] if len(lines) > 2 else "(none)")
         try:
             rw._release_state(rw._state_load(), cfg)
         except Exception:

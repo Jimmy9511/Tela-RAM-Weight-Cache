@@ -46,6 +46,33 @@ def test_warm_order():
     assert inst.patch_app(out, capture, install, "\n") == out
 
 
+def test_v051_dual_main_guard():
+    # Studio v0.5.1 has an early __main__ bootstrap guard and the real main()
+    # guard at the end.  Hooks must go before the final main() guard, where
+    # TaskManager already exists.
+    app = (
+        'import sys\n'
+        'if __name__ == "__main__":\n'
+        '    sys.modules["studio.app"] = sys.modules[__name__]\n'
+        '\n'
+        'class TaskManager:\n'
+        '    def run_cmd(self):\n'
+        '        pass\n'
+        '\n'
+        'def main():\n'
+        '    pass\n'
+        '\n'
+        'if __name__ == "__main__":\n'
+        '    main()\n'
+    )
+    out = inst.patch_app(app, capture, install, "\n")
+    assert out.count(inst.CAPTURE_MARK) == 1
+    assert out.count(inst.INSTALL_MARK) == 1
+    assert out.find(inst.CAPTURE_MARK) > out.find('sys.modules["studio.app"]')
+    assert out.find(inst.CAPTURE_MARK) < out.find(inst.INSTALL_MARK) < out.rfind("if __name__")
+    assert inst.patch_app(out, capture, install, "\n") == out
+
+
 def test_ui_order_and_idempotence():
     html = (
         '    <button class="gpu-chip" id="weChip">warm</button>\n'
@@ -61,8 +88,48 @@ def test_ui_order_and_idempotence():
     assert inst.patch_index(out, chip, panel, "\n") == out
 
 
+def test_upgrade_replaces_old_ui():
+    old_panel = (
+        "<!-- ============================================================================\n"
+        "     NATIVE RAM WEIGHT CACHE PANEL (patch: studio/ram_weights.py)\n"
+        "     OLD PANEL\n"
+        "     ============================================================================ -->\n"
+        "<script>var API = '/api/ram-weights';</script>\n"
+    )
+    html = (
+        '    <button class="gpu-chip" onclick="openModal(\'modelsModal\')">gpu</button>\n'
+        '    <button class="gpu-chip" id="rwChip">OLD CHIP</button>\n'
+        '  </div>\n'
+        + old_panel +
+        '</body>\n</html>\n'
+    )
+    out = inst.patch_index(html, chip, panel, "\n")
+    assert "OLD CHIP" not in out
+    assert "OLD PANEL" not in out
+    assert out.count(inst.CHIP_MARK) == 1
+    assert out.count(inst.PANEL_MARK) == 1
+    assert chip.strip("\n") in out
+    assert panel.strip("\r\n") in out
+    assert inst.patch_index(out, chip, panel, "\n") == out
+
+
+def test_remove_index_ui_restores_original():
+    base = (
+        '    <button class="gpu-chip" onclick="openModal(\'modelsModal\')">gpu</button>\n'
+        '  </div>\n'
+        '</body>\n'
+    )
+    patched = inst.patch_index(base, chip, panel, "\n")
+    removed, chip_ok, panel_ok = inst.remove_index_ui(patched, "\n")
+    assert chip_ok and panel_ok
+    assert removed == base, repr(removed)
+
+
 if __name__ == "__main__":
     test_stock_order()
     test_warm_order()
+    test_v051_dual_main_guard()
     test_ui_order_and_idempotence()
-    print("3 installer tests passed")
+    test_upgrade_replaces_old_ui()
+    test_remove_index_ui_restores_original()
+    print("6 installer tests passed")
